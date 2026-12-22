@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>CamperHub interactive demo</title>
+<meta name="description" content="Try the CamperHub touch display in the browser. All values are simulated.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>CamperHub</h1>
+    <p id="intro"></p>
+  </div>
+  <div class="tools">
+    <button id="snd" type="button" aria-pressed="false"></button>
+    <button id="reset" type="button"></button>
+    <a id="manual" href="https://beepercussion1-create.github.io/chub-manual/"></a>
+    <div class="lang" role="group" aria-label="Language">
+      <button type="button" data-lang="en">EN</button><button type="button" data-lang="de">DE</button>
+    </div>
+  </div>
+</header>
+<main>
+  <div class="left">
+    <div class="bezel"><div class="fit" id="fit"><div class="stage" id="stage"></div></div></div>
+    <div class="van" id="van" aria-live="off"></div>
+  </div>
+  <aside>
+    <h2 id="scT"></h2>
+    <p class="hint" id="scH"></p>
+    <div class="sc" id="sc"></div>
+    <h2 id="logT"></h2>
+    <ol class="log" id="log" aria-live="polite"></ol>
+  </aside>
+</main>
+<noscript>This demo needs JavaScript.</noscript>
+<script src="demo.js"></script>
+</body>
+</html>
