@@ -6,7 +6,7 @@
 const $ = id => document.getElementById(id);
 const stage = $('stage'), bezel = document.querySelector('.bezel');
 let lang = 'en';
-try { lang = localStorage.getItem('ch-lang') || ((navigator.language || '').startsWith('de') ? 'de' : 'en'); } catch (e) {}
+try { lang = new URLSearchParams(location.search).get('lang') || localStorage.getItem('ch-lang') || ((navigator.language || '').startsWith('de') ? 'de' : 'en'); } catch (e) {}
 if (lang !== 'de') lang = 'en';
 const T = (en, de) => lang === 'de' ? de : en;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
