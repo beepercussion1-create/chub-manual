@@ -28,7 +28,8 @@ const fresh = () => ({
   rain: false, away: false, awayT: 0, backT: 0, parked: [], frost: false, storm: false, slope: false, co2src: false, night: false,
   log: [], hist: [], c: cfgFresh(), saved: false, down: {}, off: [0, 0], calOpen: false, radDirty: false, play: false, track: 1, ring: 0, snz: 0, testB: 0,
   fLvl: false, fWater: false, fWaterT: 0, fHot: false, boxT: 28.4, boxFan: 0, boxCut: false, drive: false, driveT: 0, climBlock: false, batLow: false,
-  dSel: 'hub', dPg: 0, dSvc: false, dOpen: false, dTest: 0, dArm: null, pulse: null, err: { hub: 0, water: 0 }
+  dSel: 'hub', dPg: 0, dSvc: false, dOpen: false, dTest: 0, dArm: null, pulse: null, err: { hub: 0, water: 0 },
+  wall: wallFresh(), wEntry: false, pinBad: 0, pinLock: 0, fDisp: false
 });
 let S;
 
@@ -56,7 +57,7 @@ const NM = { boiler: ['boiler', 'Boiler'], pump: ['pump', 'Pumpe'], inv: ['inver
 /* ── actuators ── */
 const lowWater = () => S.lowW;
 function gate(turnOn) {                       // STBY: switching ON needs the PIN, OFF always works
-  if (!S.stby || !turnOn) return false;
+  if (viaPanel || !S.stby || !turnOn) return false;
   S.buf = ''; S.bad = false; S.modal = { t: 'stbypin' }; return true;
 }
 function fan(i, o) {
@@ -81,6 +82,7 @@ function stbyOn(keepHeat) {
   S.boiler = S.inv = S.pump = false; S.wcBefore = S.wc; S.wc = 'off'; if (!keepHeat) heatOff(); S.keepHeat = keepHeat; S.owner = S.alarm ? S.owner : null; if (!S.alarm) fansOff(); S.tabDir = 0;
   log('STBY: loads off, roof lids closed, only the fridge stays on. Ending it needs the PIN.', 'STBY: Verbraucher aus, Dachluken zu, nur der Kühlschrank bleibt an. Beenden nur mit PIN.');
 }
+function stbyEnd() { S.stby = S.keepHeat = false; S.modal = null; S.wc = S.wcBefore || 'auto'; log('STBY ended. The loads stay off until you switch them on.', 'STBY beendet. Die Verbraucher bleiben aus, bis man sie einschaltet.'); }
 function startPurge() { S.alarm = true; S.owner = 'purge'; bothFans(3, 100, 2, 100, 100);
   log(`GAS ALARM: roof lids open, front fan OUT 100 %, rear fan IN 100 %. ${isGasNight() ? 'Night: siren.' : 'Day: buzzer only.'}`, `GASALARM: Luken auf, vorne RAUS 100 %, hinten REIN 100 %. ${isGasNight() ? 'Nacht: Sirene.' : 'Tag: nur Summer.'}`); }
 function endPurge(en, de) { S.alarm = false; if (S.owner === 'purge') { S.owner = null; fansOff(); } log(en, de); }
@@ -92,7 +94,7 @@ function tick() {
   S.t++; S.clock = (S.clock + 1) % 86400;
   const h = S.h, p = power(), wob = (per, a) => Math.sin(S.t / per * 6.283) * a;
   S.soc = S.soc.map(v => clamp(v + p.net / CAP / 60 * 100, 2, 100));
-  if (S.chgAuto) { if (S.shore && p.soc >= 95) S.shore = false; else if (!S.shore && p.soc < 75) S.shore = true; }
+  if (S.chgAuto && !S.fDisp) { if (S.shore && p.soc >= 95) S.shore = false; else if (!S.shore && p.soc < 75) S.shore = true; }
 
   // heater
   h.t++;
@@ -101,7 +103,7 @@ function tick() {
   h.body += ((h.st === 3 ? 60 + h.lvl * 6 : h.st === 2 ? 45 : S.room) - h.body) * .2;
   const lids = S.f.some(f => f.lid > 0) ? 2 : 0;
   S.room += ((h.st === 3 ? 12 + h.lvl * 1.8 : 11) - lids * .5 - S.room) * .012;
-  if (h.thermo && (!S.stby || S.keepHeat)) {
+  if (h.thermo && !S.fDisp && (!S.stby || S.keepHeat)) {
     if (S.room > h.min && S.room < h.max) h.hold = false;
     if (!h.hold) {
       if (S.room <= h.min && (h.st === 0 || h.st >= 4) && !summer()) heatOn();
@@ -116,10 +118,10 @@ function tick() {
   if (S.drainF) S.fw -= 3; if (S.drainW) S.ww -= 3;
   S.fw = clamp(S.fw, 0, TANK); S.ww = clamp(S.ww, 0, TANK);
   S.tw += clamp((S.frost ? 1.5 : 14) - S.tw, -1.6, 1.6);
-  if (!S.frostOpen && !S.frostDone && S.tw <= 3 && S.fw > 10 && S.ww > 10) { S.frostOpen = S.drainF = S.drainW = true; S.pump = false; log('Frost protection: water at 3 °C, both drain valves open.', 'Frostschutz: Wasser bei 3 °C, beide Ablassventile auf.'); }
+  if (!S.fDisp && !S.frostOpen && !S.frostDone && S.tw <= 3 && S.fw > 10 && S.ww > 10) { S.frostOpen = S.drainF = S.drainW = true; S.pump = false; log('Frost protection: water at 3 °C, both drain valves open.', 'Frostschutz: Wasser bei 3 °C, beide Ablassventile auf.'); }
   if (S.frostOpen) { if (S.fw < 10) S.drainF = false; if (S.ww < 10) S.drainW = false; if (!S.drainF && !S.drainW && !S.frostDone) { S.frostDone = true; log('Tanks below 10 L: drain valves closed again. The pump stays off until it is warmer.', 'Tanks unter 10 L: Ablassventile wieder zu. Die Pumpe bleibt aus, bis es wärmer ist.'); } }
   if (S.tw > 5 && (S.frostOpen || S.frostDone)) { S.frostOpen = S.frostDone = S.drainF = S.drainW = false; log('Water above 5 °C: frost protection is over. Refill the tanks.', 'Wasser über 5 °C: Frostschutz beendet. Tanks wieder füllen.'); }
-  if (!S.lowW && S.fw < 10) { S.lowW = true; S.pump = S.boiler = false; S.parked = S.parked.filter(k => k === 'inv'); log('Fresh water below 10 L: pump and boiler locked.', 'Frischwasser unter 10 L: Pumpe und Boiler gesperrt.'); }
+  if (!S.fDisp && !S.lowW && S.fw < 10) { S.lowW = true; S.pump = S.boiler = false; S.parked = S.parked.filter(k => k === 'inv'); log('Fresh water below 10 L: pump and boiler locked.', 'Frischwasser unter 10 L: Pumpe und Boiler gesperrt.'); }
   if (S.lowW && S.fw >= 11) S.lowW = false;
 
   // air
@@ -137,22 +139,22 @@ function tick() {
   if (S.owner === 'co2') {
     if (!S.co2vent || S.rain || S.co2 <= 900) { S.owner = null; fansOff(); if (S.co2 <= 900) S.co2src = false;
       log(S.rain ? 'Rain: automatic ventilation stopped, lids closed.' : 'CO2 below 900 ppm: fans off, lids closed.', S.rain ? 'Regen: automatische Lüftung aus, Luken zu.' : 'CO2 unter 900 ppm: Lüfter aus, Luken zu.'); }
-  } else if (!S.owner && S.co2vent && !S.stby && !S.co2Block && S.co2 >= 1200 && !S.rain && !S.f[0].sp && !S.f[1].sp) {
+  } else if (!S.fDisp && !S.owner && S.co2vent && !S.stby && !S.co2Block && S.co2 >= 1200 && !S.rain && !S.f[0].sp && !S.f[1].sp) {
     S.owner = 'co2'; bothFans(2, 10, 3, 10, 100); log('CO2 above 1200 ppm: lids open, both fans at 10 %.', 'CO2 über 1200 ppm: Luken auf, beide Lüfter 10 %.');
   } else if (S.co2src && S.owner !== 'purge' && S.co2 <= 900 && flow) { S.co2src = false; log('The running fans already keep CO2 low.', 'Die laufenden Lüfter halten CO2 bereits niedrig.'); }
 
   // presence: 5 s = "no motion" time, 8 s = away time, 2 s back
   if (S.away) {
     S.awayT++; S.backT = 0;
-    if (!S.stby) {
+    if (!S.stby && !S.fDisp) {
       if (S.awayT === S.c.lIdle && S.autodim && S.lights.some(Boolean)) { const c = S.c, H = hour(), nt = c.lnF <= c.lnT ? H >= c.lnF && H < c.lnT : H >= c.lnF || H < c.lnT, ch = nt ? c.lNch : c.lDch, pc = nt ? c.lNp : c.lDp, n = pc > 0; S.dimSave = [...S.lights]; S.lights = S.lights.map((v, i) => i === ch - 1 ? pc : 0);
         log(n ? `Nobody there: only CH${ch} stays on at ${pc} %.` : 'Nobody there: lights off.', n ? `Niemand da: nur CH${ch} mit ${pc} % bleibt an.` : 'Niemand da: Licht aus.'); }
       const off = ['boiler', 'pump', 'inv'].filter(k => S[k] && S.c['f' + k] && S.awayT === Math.max(1, Math.round(S.c['o' + k] * .8)) && !(k === 'boiler' && S.shore && S.c.shoreKeep));
       if (off.length) { off.forEach(k => { S[k] = false; S.parked.push(k); }); log(`Away: ${off.map(k => NM[k][0]).join(', ')} off (minutes are seconds here).`, `Abwesend: ${off.map(k => NM[k][1]).join(', ')} aus (Minuten sind hier Sekunden).`); }
     }
   } else { S.awayT = 0; S.backT++;
-    if (S.backT === 1 && S.dimSave && !S.stby) { S.lights = S.dimSave; S.dimSave = null; log('Someone is back: lights as before.', 'Jemand ist zurück: Licht wie vorher.'); }
-    if (S.parked.length && !S.stby) { const on = S.parked.filter(k => S.c['b' + k] && S.backT >= S.c['b' + k] + 2);
+    if (S.backT === 1 && S.dimSave && !S.stby && !S.fDisp) { S.lights = S.dimSave; S.dimSave = null; log('Someone is back: lights as before.', 'Jemand ist zurück: Licht wie vorher.'); }
+    if (S.parked.length && !S.stby && !S.fDisp) { const on = S.parked.filter(k => S.c['b' + k] && S.backT >= S.c['b' + k] + 2);
       on.forEach(k => { if (!(k !== 'inv' && S.lowW) && !(k === 'pump' && S.frostOpen) && !S.boxCut) S[k] = true; }); S.parked = S.parked.filter(k => !on.includes(k));
       if (on.length) log(`Someone is back: ${on.map(k => NM[k][0]).join(', ')} on again.`, `Jemand ist zurück: ${on.map(k => NM[k][1]).join(', ')} wieder an.`);
       if (S.backT > 32) S.parked = []; } }
@@ -172,6 +174,7 @@ function tick() {
   }
   if (S.testK) S.testK--; if (S.testS) S.testS--;
   tickSetup();
+  tickWall();
   render();
 }
 function out() {
@@ -403,7 +406,7 @@ const A = {
     if (S.pinMode === 'old') { S.pinMode = 'new'; return; }
     if (!S.modal && S.scr === 'diag') { S.dOpen = true; return; }
     if (!S.modal && S.scr === 'sLevel') { S.calOpen = true; return; }
-    if (S.modal && S.modal.t === 'stbypin') { S.stby = S.keepHeat = false; S.modal = null; S.wc = S.wcBefore || 'auto'; log('STBY ended. The loads stay off until you switch them on.', 'STBY beendet. Die Verbraucher bleiben aus, bis man sie einschaltet.'); return toast('✓ STBY OFF', '✓ STBY AUS'); }
+    if (S.modal && S.modal.t === 'stbypin') { stbyEnd(); return toast('✓ STBY OFF', '✓ STBY AUS'); }
     if (S.sec) { S.sec = 0; log('PIN correct: alarm system disarmed.', 'PIN richtig: Alarmanlage unscharf.'); }
   }
 };
@@ -463,7 +466,8 @@ const SC = [
   ['refill', 'Refill the tanks', 'Tanks füllen', () => { S.refill = false; S.fw = 55; S.ww = 8; log('Fresh water full, waste water emptied.', 'Frischwasser voll, Abwasser geleert.'); }],
   ['fLvl', 'Fault: level sensor', 'Fehler: Neigungssensor', on => { if (on) S.err.hub++; log(on ? 'The level sensor does not answer: see DIAGNOSTICS → HUB.' : 'The level sensor answers again.', on ? 'Der Neigungssensor antwortet nicht: siehe DIAGNOSE → HUB.' : 'Der Neigungssensor antwortet wieder.'); }],
   ['fWater', 'Fault: water module silent', 'Fehler: Wassermodul stumm', on => log(on ? 'The water module has stopped sending.' : 'The water module is sending again.', on ? 'Das Wassermodul sendet nicht mehr.' : 'Das Wassermodul sendet wieder.')],
-  ['fHot', 'Fault: power box gets hot', 'Fehler: Stromkasten wird heiß', on => on && log('The power box is getting warm.', 'Der Stromkasten wird warm.')]
+  ['fHot', 'Fault: power box gets hot', 'Fehler: Stromkasten wird heiß', on => on && log('The power box is getting warm.', 'Der Stromkasten wird warm.')],
+  ['fDisp', 'Fault: big display dead', 'Fehler: großes Display tot', on => { S.modal = null; S.hist = []; S.scr = 'home'; log(on ? 'The big display is dead. The wall panels still switch lights, fans and music. The PIN and the automatic functions of the display pause.' : 'The big display is back.', on ? 'Das große Display ist tot. Die Wandpanels schalten weiter Licht, Lüfter und Musik. PIN und Automatik des Displays pausieren.' : 'Das große Display ist wieder da.'); }]
 ];
 $('sc').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const c = SC[+b.dataset.i]; S[c[0]] = !S[c[0]]; c[3](S[c[0]]); render(); });
 
@@ -657,22 +661,105 @@ function tickSetup() {
   if (!S.boxCut && S.boxT >= 70) { S.boxCut = true; S.inv = S.boiler = S.shore = false; S.parked = S.parked.filter(k => k === 'pump'); log('Power box 70 °C: inverter, boiler and charger off.', 'Stromkasten 70 °C: Wechselrichter, Boiler und Lader aus.'); }
   if (S.boxCut && S.boxT < 58) { S.boxCut = false; S.fHot = false; log('Power box is cooler: loads released. The inverter stays off until switched on by hand.', 'Stromkasten ist kühler: Verbraucher frei. Der Wechselrichter bleibt aus, bis man ihn einschaltet.'); }
   // auto climate
-  const wT = c.cTon && S.room >= c.cT, wH = c.cHon && S.hum >= c.cH;
+  const wT = !S.fDisp && c.cTon && S.room >= c.cT, wH = !S.fDisp && c.cHon && S.hum >= c.cH;
   if (S.owner === 'clim') { if (S.rain || S.stby || !((c.cTon && S.room > c.cT - 1) || (c.cHon && S.hum > c.cH - 5))) { S.owner = null; fansOff(); log('AUTO CLIMATE: fans off, lids closed.', 'AUTO CLIMATE: Lüfter aus, Luken zu.'); } }
   else if (!wT && !wH) S.climBlock = false;
   else if (!S.owner && !S.climBlock && !S.rain && !S.stby && !S.f[0].sp && !S.f[1].sp) { S.owner = 'clim'; bothFans(2, c.fF, 3, c.fR, 100); log(`AUTO CLIMATE: ${wT ? 'temperature' : 'humidity'} above the limit, fans start.`, `AUTO CLIMATE: ${wT ? 'Temperatur' : 'Feuchte'} über dem Grenzwert, Lüfter starten.`); }
   // driving -> STBY once per drive
   S.driveT = S.drive ? S.driveT + 1 : 0;
-  if (S.driveT === 6 && c.hAuto && !S.stby) { const run = S.h.st >= 1 && S.h.st <= 3; stbyOn(c.hKeep && run); log('Driving for 1 min: STBY switched on by itself.', 'Seit 1 min Fahrt: STBY hat sich selbst eingeschaltet.'); }
+  if (S.driveT === 6 && c.hAuto && !S.stby && !S.fDisp) { const run = S.h.st >= 1 && S.h.st <= 3; stbyOn(c.hKeep && run); log('Driving for 1 min: STBY switched on by itself.', 'Seit 1 min Fahrt: STBY hat sich selbst eingeschaltet.'); }
   // battery alarm, once until it recovers
-  const low = (c.bS && Math.min(...S.soc) <= c.bS) || (c.bV && power().v <= c.bV); if (low && !S.batLow) { S.testB = 2; log('Battery alarm: the set value is reached.', 'Batteriealarm: Der eingestellte Wert ist erreicht.'); } S.batLow = low;
+  const low = !S.fDisp && ((c.bS && Math.min(...S.soc) <= c.bS) || (c.bV && power().v <= c.bV)); if (low && !S.batLow) { S.testB = 2; log('Battery alarm: the set value is reached.', 'Batteriealarm: Der eingestellte Wert ist erreicht.'); } S.batLow = low;
   // wake-up alarm
-  if (c.kOn && h === c.kH && Math.floor(S.clock / 60) % 60 === c.kM && S.clock % 60 === 0) A.ring();
+  if (c.kOn && !S.fDisp && h === c.kH && Math.floor(S.clock / 60) % 60 === c.kM && S.clock % 60 === 0) A.ring();
   if (S.snz && !--S.snz) A.ring(); if (S.ring && !--S.ring && S.modal && S.modal.t === 'ring') S.modal = null;
 }
 const rawTilt = () => S.slope ? [-2.1, 1.4] : [.1, -.1], tilt = () => rawTilt().map((v, i) => v - S.off[i]);
 
-S = fresh();
+/* ── two wall panels (control_panel_s3, 480 x 320): same state, own page and own keypad ── */
+const WCH = ['CH1', 'CH2', 'CH3', 'DOOR', 'CH5', 'CH6'], WT = ['LIGHTS', 'FANS', 'AUDIO', 'SECURITY'], WE = ['BASS', 'L-MID', 'MID', 'H-MID', 'TREB'];
+const wallFresh = () => [0, 1].map(i => ({ tab: i, ed: -1, pre: false, buf: '', msg: '', mt: 0 }));
+const dispDead = () => S.fDisp || down('disp'), wLock = () => S.stby && !dispDead();
+const wb = (l, a, st, c = '', x = '') => `<button type="button" class="wb ${c}" data-w="${a}" style="${st}" ${x}>${l}</button>`, box = (x, y, w, h) => `left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+const ws = (k, v, l, st, vert) => `<div class="ws ${vert ? 'v' : ''}" data-ws="${k}" style="${st}" tabindex="0" role="slider" aria-label="${l}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(v)}" ${vert ? 'aria-orientation="vertical"' : ''}><i style="${vert ? 'height' : 'width'}:${v}%"></i></div>`;
+const WV = [
+  p => S.lights.map((v, i) => `<button type="button" class="wc ${v ? 'on' : ''}" data-w="ch:${i}" data-wh="ed:${i}" aria-pressed="${!!v}" style="${box(6 + i % 3 * 158, 4 + Math.floor(i / 3) * 128, 150, 120)}"><b>${WCH[i]}</b><strong>${v}%</strong><small>hold = set</small></button>`).join(''),
+  p => S.f.map((f, i) => { const d = f.dir === 2 ? 'IN' : f.dir === 3 ? 'OUT' : 'OFF', y = 6 + i * 134, n = 'FAN ' + (i + 1) + ' '; return `<div class="wf" style="${box(8, y, 464, 126)}"><b>FAN ${i + 1}</b><small class="${down('hub') ? 'r' : ''}">${d} &nbsp;lid ${Math.round(f.lid)}</small>${wb('OUT', `f:${i}:out`, box(12, 40, 84, 40), d === 'OUT' ? 'on' : '', `aria-label="${n}OUT"`)}${wb('IN', `f:${i}:in`, box(102, 40, 76, 40), d === 'IN' ? 'on' : '', `aria-label="${n}IN"`)}${wb('OFF', `f:${i}:stop`, box(184, 40, 84, 40), d === 'OFF' ? 'off' : '', `aria-label="${n}OFF"`)}${ws('fan' + i, f.sp, n + 'speed', box(14, 88, 240, 28))}<em style="left:264px;top:91px">${f.sp}%</em>${wb('LID UP', `f:${i}:lup`, box(300, 40, 152, 36), '', `aria-label="${n}LID UP"`)}${wb('LID DN', `f:${i}:ldn`, box(300, 82, 152, 36), '', `aria-label="${n}LID DN"`)}</div>`; }).join(''),
+  p => `<div class="wn"><em class="cy" style="left:8px;top:8px">${S.play ? '♪ Track ' + S.track : '—'}</em><em style="left:266px;top:8px;color:#2ecc71">BT</em>${wb('PWR', 'pwr', box(388, 2, 88, 34), S.audio ? 'pw' : 'po', `aria-pressed="${S.audio}"`)}
+    <em style="left:8px;top:40px">VOL</em>${ws('vol', S.vol, 'Volume', box(60, 40, 300, 26))}<em class="cy" style="left:376px;top:34px;font-size:28px">${S.vol}</em>
+    ${wb('⏮', 'trk:-1', box(40, 74, 78, 46), 'ne', 'aria-label="Previous track"')}${wb(S.play ? '❚❚' : '▶', 'play', box(126, 74, 92, 46), 'ne', 'aria-label="Play or pause"')}${wb('⏭', 'trk:1', box(226, 74, 78, 46), 'ne', 'aria-label="Next track"')}${wb('MUTE', 'mute', box(320, 74, 150, 46), S.mute ? 'off' : 'ne', `aria-pressed="${S.mute}"`)}
+    <em style="left:8px;top:138px">PRESET</em>${wb(S.c.preset + ' ▾', 'pre', box(90, 128, 180, 40), 'ne')}<em style="left:288px;top:138px">SUB</em>${ws('sub', S.c.sub, 'Subwoofer', box(336, 135, 134, 26))}
+    ${WE.map((n, i) => ws('eq' + i, (S.c['q' + i] + 10) * 5, n, box(i * 96 + 32, 176, 32, 80), 1) + `<small style="left:${i * 96}px;top:257px;width:96px">${n}</small>`).join('')}</div>${p.pre ? `<div class="wp">${Object.keys(V.aud.P).map(k => wb(k, 'preset:' + k, '', S.c.preset === k ? 'on' : '')).join('')}</div>` : ''}`,
+  p => { const off = down('hub'), lk = wLock(), urg = !off && S.sec >= 3, [t, s, c] = !urg && lk ? ['STBY', 'enter PIN to exit', '#ffa000'] : off ? ['GUARD OFFLINE', '', '#8b8b96'] : [['DISARMED', 'SECURITY ON to arm', '#8b8b96'], ['ARMING…', 'leave to arm', '#ffa000'], ['ARMED', 'enter PIN to disarm', '#2ecc71'], ['ENTER PIN', S.left + 's to klaxon!', '#ffc24d'], ['! ALARM !', 'enter PIN to stop', '#ff6b5b']][S.sec];
+    return [1, 2, 3, 4, 5, 6, 7, 8, 9, 'x', 0, 'b'].map((k, i) => wb(k === 'x' ? '✕' : k === 'b' ? '⌫' : k, 'pin:' + k, box(8 + i % 3 * 74, 6 + Math.floor(i / 3) * 52, 68, 46), '', k === 'x' ? 'aria-label="Clear"' : k === 'b' ? 'aria-label="Delete digit"' : '')).join('')
+      + `<em style="left:238px;top:6px;font-size:24px;color:${c}">${t}</em><em role="status" style="left:238px;top:40px;color:#a0a0aa">${p.mt ? p.msg : s}</em><em style="left:238px;top:68px;font-size:24px;color:#4dd0ff">${p.buf ? '* '.repeat(p.buf.length) : '_ _ _ _'}</em>`
+      + wb(!off && S.sec ? 'ARMED' : 'SECURITY ON', 'arm', box(238, 108, 226, 46), !off && S.sec ? 'on' : '') + wb('GAS GUARD', 'gas', box(238, 162, 226, 46), !off && S.gasArm ? 'on' : '', `aria-pressed="${S.gasArm}"`); }
+];
+const wallHtml = p => p.ed >= 0 ? `<div class="we">${wb('‹ BACK', 'back', box(10, 10, 120, 48), 'am')}<em style="left:0;right:0;text-align:center;top:20px;font-size:24px;color:#ffa000">${WCH[p.ed]}</em><em style="left:0;right:0;text-align:center;top:96px;font-size:48px">${S.lights[p.ed]}</em>${ws('light', S.lights[p.ed], WCH[p.ed] + ' brightness', box(40, 208, 400, 44))}</div>`
+  : `<div class="wt">${WT.map((t, i) => `<button type="button" data-w="tab:${i}" class="${p.tab === i ? 'on' : ''}" aria-pressed="${p.tab === i}">${t}</button>`).join('')}</div><div class="wm">${WV[p.tab](p)}</div>`;
+let viaPanel = false;                                  // panels check STBY themselves, the big display must not open its PIN window
+const wStop = p => { p.tab = 3; p.ed = -1; p.pre = false; };
+const WA = {
+  tab(p, i) { p.tab = +i; p.pre = false; }, back(p) { p.ed = -1; }, ed(p, i) { wLock() ? wStop(p) : p.ed = +i; },
+  ch(p, i) { if (wLock() && !S.lights[i]) return wStop(p); if (down('hub')) return; A.ch(i); },
+  f(p, i, a) { if (wLock() && a !== 'stop' && a !== 'ldn') return wStop(p); if (S.owner !== 'purge' && !down('hub')) A.f(i, a); },
+  pwr() { A.audio(); }, play() { A.play(); }, trk(p, d) { A.trk(d); }, mute() { A.mute(); }, pre(p) { p.pre = !p.pre; }, preset(p, k) { A.preset(k); p.pre = false; },
+  arm() { if (!S.sec && !down('hub')) A.arm(); }, gas() { if (!down('hub')) A.gasarm(); },
+  pin(p, k) {
+    p.mt = 0; if (k === 'x') p.buf = ''; else if (k === 'b') p.buf = p.buf.slice(0, -1); else p.buf += k;
+    if (p.buf.length < 4) return;
+    const v = p.buf; p.buf = ''; if (!S.sec && !wLock()) return;
+    const say = m => { p.msg = m; p.mt = 3; };
+    if (dispDead()) return say('no answer from P4');
+    if (S.pinLock) return say('locked - wait 30 s');
+    if (v !== S.pin) { if (++S.pinBad >= 3) { S.pinBad = 0; S.pinLock = 30; return say('locked - wait 30 s'); } return say('wrong PIN'); }
+    S.pinBad = 0; say('PIN OK'); if (S.sec) { S.sec = 0; log('PIN correct: alarm system disarmed at a wall panel.', 'PIN richtig: Alarmanlage am Wandpanel entschärft.'); } else stbyEnd();
+  }
+};
+const wSlide = (p, k, v) => {
+  v = clamp(v, 0, 100);
+  if (k === 'light') { if (wLock()) return wStop(p); v = Math.round(v / 5) * 5; S.lights[p.ed] = v; if (v) S.last[p.ed] = v; }
+  else if (k === 'vol') SL.vol.s(v); else if (k === 'sub') S.c.sub = Math.round(v);
+  else if (k[0] === 'e') { S.c['q' + k[2]] = Math.round(v / 5) - 10; S.c.preset = 'CUSTOM'; }
+  else { const f = S.f[+k[3]]; if (wLock()) return wStop(p); if (S.owner === 'purge') return; v = Math.round(v); if (v) f.set = v; if (f.dir >= 2) { userFan(); f.sp = v; } }
+};
+const wGet = (p, k) => k === 'light' ? S.lights[p.ed] : k === 'vol' ? S.vol : k === 'sub' ? S.c.sub : k[0] === 'e' ? (S.c['q' + k[2]] + 10) * 5 : S.f[+k[3]].sp;
+const wDo = f => { viaPanel = true; try { f(); } finally { viaPanel = false; } render(); };
+const wRun = (i, a) => { const [n, ...r] = a.split(':'); wDo(() => WA[n](S.wall[i], ...r)); };
+function tickWall() {
+  if (S.pinLock) S.pinLock--;
+  if (S.sec === 3 && !S.wEntry) S.wall.forEach(wStop); S.wEntry = S.sec === 3;
+  S.wall.forEach(p => { if (p.mt) p.mt--; });
+}
+const wall = $('wall'), wScr = [...wall.querySelectorAll('.wstage')];
+let wg = null;
+const wDrag = e => { const r = wg.r; wDo(() => wSlide(S.wall[wg.i], wg.s, wg.v ? (r.bottom - e.clientY) / r.height * 100 : (e.clientX - r.left) / r.width * 100)); };
+wScr.forEach((el, i) => {
+  el.addEventListener('pointerdown', e => {
+    if (e.button) return; const t = e.target.closest('[data-w],[data-ws]'); if (!t) return;
+    wg = { i, a: t.dataset.w, s: t.dataset.ws, v: t.classList.contains('v'), r: t.getBoundingClientRect(), x: e.clientX, y: e.clientY, id: e.pointerId };
+    if (wg.s) return wDrag(e);
+    const h = t.dataset.wh; if (h) { const me = wg; wg.tm = setTimeout(() => { if (wg === me) { wg = null; wRun(i, h); } }, 450); }
+  });
+  el.addEventListener('click', e => { if (e.detail === 0) { const t = e.target.closest('[data-w]'); if (t) wRun(i, t.dataset.w); } });
+  el.addEventListener('keydown', e => {
+    const s = e.target.dataset.ws, d = { ArrowRight: 5, ArrowUp: 5, ArrowLeft: -5, ArrowDown: -5 }[e.key];
+    if (s && d) { e.preventDefault(); wDo(() => wSlide(S.wall[i], s, wGet(S.wall[i], s) + d)); }
+    else if (e.key === 'Enter' && e.shiftKey && e.target.dataset.wh) { e.preventDefault(); wRun(i, e.target.dataset.wh); }
+  });
+  el.addEventListener('contextmenu', e => e.preventDefault());
+});
+addEventListener('pointermove', e => { if (!wg || e.pointerId !== wg.id) return; if (wg.s) wDrag(e); else if (Math.abs(e.clientX - wg.x) + Math.abs(e.clientY - wg.y) > 24) { clearTimeout(wg.tm); wg = null; } });
+addEventListener('pointerup', e => { if (!wg || e.pointerId !== wg.id) return; clearTimeout(wg.tm); const k = wg; wg = null; if (k.a) wRun(k.i, k.a); });
+addEventListener('pointercancel', () => { if (wg) clearTimeout(wg.tm); wg = null; });
+function renderWall() {
+  $('wallT').textContent = T('The two wall panels', 'Die zwei Wandpanels');
+  $('wallH').textContent = T('Small touch panels for lights, fans, music and the alarm. Press something here and watch the big display and the other panel follow. The panels are in English.', 'Kleine Touch-Panels für Licht, Lüfter, Musik und Alarm. Hier etwas drücken und zusehen, wie das große Display und das andere Panel folgen. Die Panels sind auf Englisch.');
+  wall.querySelectorAll('figcaption').forEach((c, i) => { c.textContent = T('Wall panel ', 'Wandpanel ') + (i + 1); });
+  wScr.forEach((el, i) => { const p = S.wall[i], k = p.ed >= 0 ? 'ed' : p.tab; if (el._k !== k) { el.textContent = ''; el._h = null; el._k = k; } put(el, wallHtml(p)); });
+}
+
+S = fresh(); V.aud();
 try { const q = new URLSearchParams(location.search).get('scr'); if (q && Object.hasOwn(V, q)) S.scr = q; } catch (e) {}
 
 /* ── render: patch only what changed, so focus and transitions survive ── */
@@ -698,10 +785,12 @@ function render() {
   if (key !== shown) { stage.textContent = ''; stage._h = null; shown = key; }
   if (S.modal && !had) opener = document.activeElement && document.activeElement.dataset.a;
   stage.style.filter = S.c.bright < 80 ? `brightness(${.35 + S.c.bright / 123})` : '';
-  if (down('disp')) { put(stage, `<div class="boot">CamperHub<small>${T('starting…', 'startet…')}</small></div>`); shown = 'boot'; } else
+  if (S.fDisp) { put(stage, `<div class="dead"></div>`); shown = 'dead'; } else if (down('disp')) { put(stage, `<div class="boot">CamperHub<small>${T('starting…', 'startet…')}</small></div>`); shown = 'boot'; } else
   put(stage, `<div class="scr" ${S.modal ? 'inert' : ''}>${V[S.scr]()}</div><div>${modal()}</div><div role="status">${S.toast ? `<div class="toast">${T(S.toast.en, S.toast.de)}</div>` : ''}</div>`);
   if (S.modal && !had) { const f = stage.querySelector('.dlg button,.dlg [tabindex]'); if (f) f.focus({ preventScroll: true }); }
   if (!S.modal && had && opener) { const f = stage.querySelector(`[data-a="${opener}"]`); if (f) f.focus({ preventScroll: true }); }
+  put($('dead'), S.fDisp ? `<div>${T('The big display is dead. Use the wall panels below.', 'Das große Display ist tot. Die Wandpanels unten benutzen.')}</div>` : ''); $('dead').hidden = !S.fDisp;
+  renderWall();
   $('intro').textContent = T('Try the touch display. Everything is simulated, and long waits are shortened to seconds.', 'Probiere das Touch-Display aus. Alles ist simuliert, lange Wartezeiten sind auf Sekunden verkürzt.');
   $('site').textContent = T('Camper calculators', 'Camper-Rechner'); $('site').href = 'https://campercalculator.com/' + (lang === 'de' ? 'de/' : '');
   $('manual').textContent = T('Manual', 'Handbuch'); $('manual').href = 'https://beepercussion1-create.github.io/chub-manual/#' + lang + '-basics';
@@ -718,6 +807,7 @@ function fit() {
   const w = bezel.parentElement.clientWidth, n = w < 820;
   bezel.classList.toggle('narrow', n);
   const k = $('fit').clientWidth / 1280;
+  wScr.forEach(el => { const q = el.parentElement.clientWidth / 480; el.style.transform = `scale(${q})`; el.parentElement.style.height = 320 * q + 'px'; });
   stage.style.transform = n ? 'none' : `scale(${k})`; $('fit').style.height = n ? 'auto' : 800 * k + 'px'; $('fit').style.overflow = n ? 'visible' : '';
 }
 
@@ -735,9 +825,10 @@ setInterval(() => {
 }, 50);
 
 document.querySelector('.lang').addEventListener('click', e => { const l = e.target.dataset.lang; if (!l) return; setLang(l); render(); });
-$('reset').onclick = () => { S = fresh(); shown = ''; render(); };
+$('reset').onclick = () => { S = fresh(); shown = ''; wScr.forEach(el => { el._k = null; }); render(); };
 new ResizeObserver(fit).observe(bezel.parentElement);
 fit(); render();
 let timer = setInterval(tick, 1000);
-window.__demo = { get S() { return S; }, run, tick, V, A, render, freeze() { clearInterval(timer); } };   // used by the tests
+if (location.hash === '#wall') wall.scrollIntoView();
+window.__demo = { wRun, get S() { return S; }, run, tick, V, A, render, freeze() { clearInterval(timer); } };   // used by the tests
 })();
