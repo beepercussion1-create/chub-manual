@@ -13,7 +13,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const PIN0 = '0000', TANK = 60, CAP = 628;
 
 const fresh = () => ({
-  scr: 'home', shot: null, modal: null, toast: null, t: 0, clock: 14 * 3600 + 20 * 60,
+  scr: 'home', modal: null, toast: null, t: 0, clock: 14 * 3600 + 20 * 60,
   vol: 35, mute: false, audio: true,
   lights: [80, 60, 0, 40, 0, 0], last: [80, 60, 70, 40, 70, 70], autodim: true, dimSave: null,
   h: { st: 3, lvl: 5, t: 0, min: 16, max: 21, thermo: false, hold: false, body: 90 }, room: 20.7,
@@ -26,9 +26,11 @@ const fresh = () => ({
   sec: 0, left: 0, gone: 0, testK: 0, testS: 0, gFrom: 22, gTo: 8,
   stby: false, pin: PIN0, buf: '', bad: false, pinMode: '',
   rain: false, away: false, awayT: 0, backT: 0, parked: [], frost: false, storm: false, slope: false, co2src: false, night: false,
-  log: []
+  log: [], hist: [], c: cfgFresh(), saved: false, down: {}, off: [0, 0], calOpen: false, radDirty: false, play: false, track: 1, ring: 0, snz: 0, testB: 0,
+  fLvl: false, fWater: false, fWaterT: 0, fHot: false, boxT: 28.4, boxFan: 0, boxCut: false, drive: false, driveT: 0, climBlock: false, batLow: false,
+  dSel: 'hub', dPg: 0, dSvc: false, dOpen: false, dTest: 0, dArm: null, pulse: null, err: { hub: 0, water: 0 }
 });
-let S = fresh();
+let S;
 
 const hour = () => Math.floor(S.clock / 3600) % 24;
 const hhmm = () => { const m = Math.floor(S.clock / 60) % 1440, p = n => String(n).padStart(2, '0'); return p(Math.floor(m / 60)) + ':' + p(m % 60); };
@@ -49,6 +51,8 @@ function power() {
 }
 const hm = h => h > 99 ? '>99h' : `${Math.floor(h)}h ${String(Math.floor(h % 1 * 60)).padStart(2, '0')}m`;
 
+const NM = { boiler: ['boiler', 'Boiler'], pump: ['pump', 'Pumpe'], inv: ['inverter', 'Wechselrichter'] };
+
 /* ── actuators ── */
 const lowWater = () => S.lowW;
 function gate(turnOn) {                       // STBY: switching ON needs the PIN, OFF always works
@@ -62,23 +66,26 @@ function fan(i, o) {
 }
 function bothFans(d0, s0, d1, s1, lid) { fan(0, { dir: d0, sp: s0, lidT: lid }); fan(1, { dir: d1, sp: s1, lidT: lid }); }
 const fansOff = () => bothFans(0, 0, 0, 0, 0);
-function userFan() { if (S.owner === 'co2') S.co2Block = true; if (S.owner !== 'purge') S.owner = null; }
+function userFan() { if (S.owner === 'co2') S.co2Block = true; if (S.owner === 'clim') S.climBlock = true; if (S.owner !== 'purge') S.owner = null; }
 function heatOn() { if (S.h.st === 0 || S.h.st >= 4) { S.h.st = 1; S.h.t = 0; log('Heater: 12 V on, then ignition.', 'Heizung: 12 V ein, dann Zündung.'); } }
 function heatOff() { if (S.h.st >= 1 && S.h.st <= 3) { S.h.st = 4; S.h.t = 0; log('Heater STOP: it cools down first, then the 12 V is cut (2 min in reality).', 'Heizung STOPP: erst abkühlen, dann 12 V trennen (real 2 min).'); } }
 function load(k, on) {
   if (gate(on)) return;
+  if (on && S.boxCut && k !== 'pump' && k !== 'fridge') return toast('Power box too hot: locked', 'Stromkasten zu heiß: gesperrt');
   if (on && (k === 'pump' || k === 'boiler') && lowWater()) return toast('Fresh water below 10 L: pump and boiler are locked', 'Frischwasser unter 10 L: Pumpe und Boiler gesperrt');
   if (on && k === 'pump' && S.frostOpen) return toast('Frost protection: the pump stays off', 'Frostschutz: Pumpe bleibt aus');
   S[k] = on; S.parked = S.parked.filter(x => x !== k);
 }
-function stbyOn() {
+function stbyOn(keepHeat) {
   S.stby = true; S.modal = null; S.lights = S.lights.map(() => 0); S.dimSave = null; S.parked = [];
-  S.boiler = S.inv = S.pump = false; S.wcBefore = S.wc; S.wc = 'off'; heatOff(); S.owner = S.alarm ? S.owner : null; if (!S.alarm) fansOff(); S.tabDir = 0;
+  S.boiler = S.inv = S.pump = false; S.wcBefore = S.wc; S.wc = 'off'; if (!keepHeat) heatOff(); S.keepHeat = keepHeat; S.owner = S.alarm ? S.owner : null; if (!S.alarm) fansOff(); S.tabDir = 0;
   log('STBY: loads off, roof lids closed, only the fridge stays on. Ending it needs the PIN.', 'STBY: Verbraucher aus, Dachluken zu, nur der Kühlschrank bleibt an. Beenden nur mit PIN.');
 }
 function startPurge() { S.alarm = true; S.owner = 'purge'; bothFans(3, 100, 2, 100, 100);
   log(`GAS ALARM: roof lids open, front fan OUT 100 %, rear fan IN 100 %. ${isGasNight() ? 'Night: siren.' : 'Day: buzzer only.'}`, `GASALARM: Luken auf, vorne RAUS 100 %, hinten REIN 100 %. ${isGasNight() ? 'Nacht: Sirene.' : 'Tag: nur Summer.'}`); }
 function endPurge(en, de) { S.alarm = false; if (S.owner === 'purge') { S.owner = null; fansOff(); } log(en, de); }
+
+const summer = () => { const m = new Date().getMonth() + 1, a = S.c.hA, b = S.c.hB; return S.c.hSum && (a <= b ? m >= a && m <= b : m >= a || m <= b); };
 
 /* ── 1 Hz simulation ── */
 function tick() {
@@ -94,10 +101,10 @@ function tick() {
   h.body += ((h.st === 3 ? 60 + h.lvl * 6 : h.st === 2 ? 45 : S.room) - h.body) * .2;
   const lids = S.f.some(f => f.lid > 0) ? 2 : 0;
   S.room += ((h.st === 3 ? 12 + h.lvl * 1.8 : 11) - lids * .5 - S.room) * .012;
-  if (h.thermo && !S.stby) {
+  if (h.thermo && (!S.stby || S.keepHeat)) {
     if (S.room > h.min && S.room < h.max) h.hold = false;
     if (!h.hold) {
-      if (S.room <= h.min && (h.st === 0 || h.st >= 4)) heatOn();
+      if (S.room <= h.min && (h.st === 0 || h.st >= 4) && !summer()) heatOn();
       if (h.st === 3) { h.lvl = clamp(Math.round(10 - 9 * (S.room - h.min) / (h.max - h.min)), 1, 10); if (S.room >= h.max && h.lvl === 1) heatOff(); }
     }
   }
@@ -109,8 +116,9 @@ function tick() {
   if (S.drainF) S.fw -= 3; if (S.drainW) S.ww -= 3;
   S.fw = clamp(S.fw, 0, TANK); S.ww = clamp(S.ww, 0, TANK);
   S.tw += clamp((S.frost ? 1.5 : 14) - S.tw, -1.6, 1.6);
-  if (!S.frostOpen && S.tw <= 3) { S.frostOpen = S.drainF = S.drainW = true; S.pump = false; log('Frost protection: water at 3 °C, both drain valves open.', 'Frostschutz: Wasser bei 3 °C, beide Ablassventile auf.'); }
-  if (S.frostOpen && S.tw > 5) { S.frostOpen = S.drainF = S.drainW = false; log('Water above 5 °C: drain valves closed. Refill the tanks.', 'Wasser über 5 °C: Ventile zu. Tanks wieder füllen.'); }
+  if (!S.frostOpen && !S.frostDone && S.tw <= 3 && S.fw > 10 && S.ww > 10) { S.frostOpen = S.drainF = S.drainW = true; S.pump = false; log('Frost protection: water at 3 °C, both drain valves open.', 'Frostschutz: Wasser bei 3 °C, beide Ablassventile auf.'); }
+  if (S.frostOpen) { if (S.fw < 10) S.drainF = false; if (S.ww < 10) S.drainW = false; if (!S.drainF && !S.drainW && !S.frostDone) { S.frostDone = true; log('Tanks below 10 L: drain valves closed again. The pump stays off until it is warmer.', 'Tanks unter 10 L: Ablassventile wieder zu. Die Pumpe bleibt aus, bis es wärmer ist.'); } }
+  if (S.tw > 5 && (S.frostOpen || S.frostDone)) { S.frostOpen = S.frostDone = S.drainF = S.drainW = false; log('Water above 5 °C: frost protection is over. Refill the tanks.', 'Wasser über 5 °C: Frostschutz beendet. Tanks wieder füllen.'); }
   if (!S.lowW && S.fw < 10) { S.lowW = true; S.pump = S.boiler = false; S.parked = S.parked.filter(k => k === 'inv'); log('Fresh water below 10 L: pump and boiler locked.', 'Frischwasser unter 10 L: Pumpe und Boiler gesperrt.'); }
   if (S.lowW && S.fw >= 11) S.lowW = false;
 
@@ -137,19 +145,21 @@ function tick() {
   if (S.away) {
     S.awayT++; S.backT = 0;
     if (!S.stby) {
-      if (S.awayT === 5 && S.autodim && S.lights.some(Boolean)) { const n = hour() >= 21 || hour() < 6; S.dimSave = [...S.lights]; S.lights = S.lights.map((v, i) => n && i === 0 ? 20 : 0);
-        log(n ? 'Nobody there: only the night light CH1 stays on at 20 %.' : 'Nobody there: lights off.', n ? 'Niemand da: nur Nachtlicht CH1 mit 20 % bleibt an.' : 'Niemand da: Licht aus.'); }
-      if (S.awayT === 8) { S.parked = ['boiler', 'pump', 'inv'].filter(k => S[k]); S.parked.forEach(k => S[k] = false);
-        if (S.parked.length) log('Away mode: boiler, pump and inverter off (10 min in reality).', 'Abwesend: Boiler, Pumpe und Wechselrichter aus (real 10 min).'); }
+      if (S.awayT === S.c.lIdle && S.autodim && S.lights.some(Boolean)) { const c = S.c, H = hour(), nt = c.lnF <= c.lnT ? H >= c.lnF && H < c.lnT : H >= c.lnF || H < c.lnT, ch = nt ? c.lNch : c.lDch, pc = nt ? c.lNp : c.lDp, n = pc > 0; S.dimSave = [...S.lights]; S.lights = S.lights.map((v, i) => i === ch - 1 ? pc : 0);
+        log(n ? `Nobody there: only CH${ch} stays on at ${pc} %.` : 'Nobody there: lights off.', n ? `Niemand da: nur CH${ch} mit ${pc} % bleibt an.` : 'Niemand da: Licht aus.'); }
+      const off = ['boiler', 'pump', 'inv'].filter(k => S[k] && S.c['f' + k] && S.awayT === Math.max(1, Math.round(S.c['o' + k] * .8)) && !(k === 'boiler' && S.shore && S.c.shoreKeep));
+      if (off.length) { off.forEach(k => { S[k] = false; S.parked.push(k); }); log(`Away: ${off.map(k => NM[k][0]).join(', ')} off (minutes are seconds here).`, `Abwesend: ${off.map(k => NM[k][1]).join(', ')} aus (Minuten sind hier Sekunden).`); }
     }
   } else { S.awayT = 0; S.backT++;
     if (S.backT === 1 && S.dimSave && !S.stby) { S.lights = S.dimSave; S.dimSave = null; log('Someone is back: lights as before.', 'Jemand ist zurück: Licht wie vorher.'); }
-    if (S.backT === 3 && S.parked.length && !S.stby) { S.parked.forEach(k => { if (k !== 'inv' && !S.lowW && !(k === 'pump' && S.frostOpen)) S[k] = true; });
-      log('Boiler and pump back on. The inverter stays off until switched on by hand.', 'Boiler und Pumpe wieder an. Der Wechselrichter bleibt aus, bis man ihn einschaltet.'); S.parked = []; } }
+    if (S.parked.length && !S.stby) { const on = S.parked.filter(k => S.c['b' + k] && S.backT >= S.c['b' + k] + 2);
+      on.forEach(k => { if (!(k !== 'inv' && S.lowW) && !(k === 'pump' && S.frostOpen) && !S.boxCut) S[k] = true; }); S.parked = S.parked.filter(k => !on.includes(k));
+      if (on.length) log(`Someone is back: ${on.map(k => NM[k][0]).join(', ')} on again.`, `Jemand ist zurück: ${on.map(k => NM[k][1]).join(', ')} wieder an.`);
+      if (S.backT > 32) S.parked = []; } }
   // security
   const was = S.sec;
   if (S.sec === 1 && S.away) S.sec = 2;
-  else if (S.sec === 2 && !S.away) { S.sec = 3; S.left = 15; S.scr = 'sec'; S.modal = null; S.buf = ''; }
+  else if (S.sec === 2 && !S.away) { S.sec = 3; S.left = 15; S.hist = []; S.scr = 'sec'; S.modal = null; S.buf = ''; }
   else if (S.sec === 3 && --S.left <= 0) S.sec = 4;
   else if (S.sec === 4) { S.gone = S.away ? S.gone + 1 : 0; if (S.gone >= 5) { S.sec = 2; S.gone = 0; } }
   if (was !== S.sec) log(...{ 2: was === 4 ? ['The person has left: alarm off, still armed.', 'Person ist weg: Alarm aus, weiter scharf.'] : ['Alarm system armed.', 'Alarmanlage scharf.'],
@@ -161,12 +171,13 @@ function tick() {
     else { S.table = clamp(S.table + S.tabDir * 10, 0, 100); if (S.table === 0 || S.table === 100) { S.tabDir = 0; log('Lift table has reached the end.', 'Hubtisch ist am Ende angekommen.'); } }
   }
   if (S.testK) S.testK--; if (S.testS) S.testS--;
+  tickSetup();
   render();
 }
 function out() {
   const klx = S.sec === 4 || S.testK > 0 || (S.alarm && S.gasKlx && isGasNight());
-  const sir = S.sec === 4 || S.testS > 0 || S.smoke || (S.alarm && isGasNight());
-  return { klx, sir, buz: klx || sir || S.alarm || S.sec === 3 };
+  const sir = S.sec === 4 || S.testS > 0 || (S.ring > 0 && S.c.kSir) || S.smoke || (S.alarm && isGasNight());
+  return { klx, sir, buz: klx || sir || S.alarm || S.sec === 3 || S.testB > 0 || S.ring > 0 || S.boxT >= 60 };
 }
 
 /* ── drawing helpers ── */
@@ -179,12 +190,12 @@ const P = {
   bat: '<rect x="3" y="7" width="18" height="12" rx="2"/><path d="M7 4v3M17 4v3M7 13h4M14 13h4M16 11v4"/>', sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
   lvl: '<path d="M3 20h18M4 20 17 6M10 20a8 8 0 0 0-2.500-5"/>', drop: '<path d="M12 3c3 4.500 6 7.500 6 11a6 6 0 0 1-12 0c0-3.500 3-6.500 6-11z"/>', plug: '<path d="M8 2v6M16 2v6M5 8h14v3a7 7 0 0 1-14 0zM12 18v4"/>',
   frg: '<rect x="6" y="2" width="12" height="19" rx="2"/><path d="M6 9h12M9 5v2M9 12v3"/>', tap: '<path d="M4 21V9h8M4 14h5M12 6v6h5v4M9 6h6M12 3v3M17 20h.01"/>', bell: '<path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4zM10 21h4M3 3l18 18"/>',
-  shield: '<path d="M12 2l8 3v6c0 5-3.500 9-8 11-4.500-2-8-6-8-11V5z"/>', lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>', van: '<path d="M2 16V6h13l6 5v5zM15 6v5h6"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/>', back: '<path d="M20 12H4M10 6l-6 6 6 6"/>'
+  scope: '<path d="M6 3v6a4 4 0 0 0 8 0V3M10 13v3a5 5 0 0 0 10 0v-3"/><circle cx="20" cy="10.500" r="2.200"/>', moon: '<path d="M20 14A8.500 8.500 0 1 1 10 4a7 7 0 0 0 10 10z"/>', shield: '<path d="M12 2l8 3v6c0 5-3.500 9-8 11-4.500-2-8-6-8-11V5z"/>', lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>', van: '<path d="M2 16V6h13l6 5v5zM15 6v5h6"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/>', back: '<path d="M20 12H4M10 6l-6 6 6 6"/>'
 };
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 const B = (label, act, cls = '', x = '') => `<button type="button" class="b ${cls}" data-a="${act}" ${x}>${label}</button>`;
-const head = (icon, title, col, setup) => `<div class="hd" style="--k:var(--${col})"><button type="button" data-a="go:home">${ic('back')} ${T('BACK', 'ZURÜCK')}</button>
-  <button type="button" class="q" data-a="help" aria-label="${T('Help', 'Hilfe')}">?</button><h2>${ic(icon)}${title}</h2>${setup ? `<button type="button" data-a="shot:${setup}">SETUP</button>` : ''}</div>`;
+const head = (icon, title, col, setup) => `<div class="hd" style="--k:var(--${col})"><button type="button" data-a="back">${ic('back')} ${T('BACK', 'ZURÜCK')}</button>
+  <button type="button" class="q" data-a="help" aria-label="${T('Help', 'Hilfe')}">?</button><h2>${ic(icon)}${title}</h2>${setup ? `<button type="button" data-a="go:${setup}">SETUP</button>` : ''}</div>`;
 const tile = o => `<div class="tile ${o.on ? 'on' : ''} ${o.icon ? '' : 'plain'}" style="--c:var(--${o.c})" tabindex="0" role="${o.ia ? 'group' : 'button'}" aria-label="${o.n} ${o.v}" data-a="${o.a}" ${o.h ? `data-h="${o.h}"` : ''} ${o.s ? `data-s="${o.s}"` : ''}>
   <u style="width:${o.p || 0}%"></u>${o.icon ? (o.ia ? `<button type="button" class="ico" data-a="${o.ia}" ${o.h ? `data-h="${o.h}"` : ''} aria-label="${o.il}">${ic(o.icon)}</button>` : `<span class="ico">${ic(o.icon)}</span>`) : ''}
   <span class="nm">${o.n}${o.sub ? `<small>${o.sub}</small>` : ''}</span><span class="vl">${o.v}</span></div>`;
@@ -201,20 +212,20 @@ const V = {
     const wc = S.wc === 'auto' ? (S.away ? 'WC A' : 'WC 0') : S.wc === 'off' ? 'WC OFF' : 'WC ON';
     const gc = S.alarm || S.sec >= 3 || S.smoke ? 'fl' : S.sec || S.gasArm ? 'g' : '', soc = p.soc, chg = p.net > 0;
     const air = S.storm ? `<span class="o">${T('STORM', 'STURM')} -4.6 hPa</span>` : `<span class="${S.voc >= 250 ? 'r' : S.voc >= 150 ? 'o' : 'g'}">AIR ${Math.round(S.voc)} ${S.voc >= 250 ? 'BAD' : S.voc >= 150 ? 'FAIR' : 'GOOD'}</span>`;
-    const lv = S.slope ? 'TILT' : 'OK', wp = Math.round(S.fw / TANK * 100), gp = Math.round(S.ww / TANK * 100), date = new Date().toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
-    return `<div class="hb"><button type="button" data-a="shot:13_settings" aria-label="${T('Settings', 'Einstellungen')}">${ic('gear')}</button><button type="button" data-a="go:ctrl">${ic('list')}${T('CTRL', 'BEDIEN')}</button>
-      <button type="button" data-a="shot:24_protect">${ic('warn')}${T('PWR', 'STROM')}</button><button type="button" data-a="wc" class="${S.wc === 'off' ? 'r' : S.wc === 'auto' ? '' : 'o'}">${wc}</button>
+    const [ti, ro] = tilt(), bad = Math.max(Math.abs(ti), Math.abs(ro)) > S.c.vL, lv = S.fLvl ? '--' : bad ? 'TILT' : 'OK', wOff = S.fWaterT >= 6 || down('hub'), wp = Math.round(S.fw / TANK * 100), gp = Math.round(S.ww / TANK * 100), date = new Date().toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    return `<div class="hb"><button type="button" data-a="go:set" aria-label="${T('Settings', 'Einstellungen')}">${ic('gear')}</button><button type="button" data-a="go:ctrl">${ic('list')}${T('CTRL', 'BEDIEN')}</button>
+      <button type="button" data-a="go:prot" class="${S.boxCut ? 'r' : S.boxT >= 60 ? 'o' : ''}">${ic('warn')}${T('PWR', 'STROM')}</button><button type="button" data-a="wc" class="${S.wc === 'off' ? 'r' : S.wc === 'auto' ? '' : 'o'}">${wc}</button>
       <button type="button" data-a="go:guard" class="${gc}">${ic('warn')}${T('GUARD', 'WACHE')}</button><button type="button" data-a="help" aria-label="${T('Help', 'Hilfe')}">?</button>
       <button type="button" data-a="stby" class="${S.stby ? 'o' : ''}">STBY</button><span class="sp"></span>
-      <button type="button" data-a="audio" class="${S.audio ? 'g' : ''}" aria-label="${T('Audio power', 'Audio ein/aus')}">${ic(S.audio ? 'spk' : 'mute')}</button><button type="button" data-a="shot:23_dsp">${ic('spk')}AUD</button><span class="can"><i></i>CAN</span></div>
+      <button type="button" data-a="audio" class="${S.audio ? 'g' : ''}" aria-label="${T('Audio power', 'Audio ein/aus')}">${ic(S.audio ? 'spk' : 'mute')}</button><button type="button" data-a="go:aud">${ic('spk')}AUD</button><span class="can"><i></i>CAN</span></div>
     <div class="vol"><button type="button" data-a="mute" class="${S.mute ? 'r' : ''}" aria-label="${T('Mute', 'Stumm')}">${ic(S.mute ? 'mute' : 'spk')}</button>
       <div class="track" data-s="vol" tabindex="0" role="slider" aria-label="${T('Volume', 'Lautstärke')}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${S.vol}"><div><i style="width:${S.mute ? 0 : S.vol}%"></i></div></div>
       <b class="${S.mute ? 'r' : 'g'}">${S.mute ? 0 : S.vol}</b><button type="button" class="g" data-a="full" aria-label="${T('Full volume', 'Volle Lautstärke')}">${ic('spk')}</button></div>
     <div class="home">
       <div class="card kg"><h3>INFO<span class="c">${ic('van')}</span></h3><div class="info">
-        <div class="big o">${S.room.toFixed(1)}°C<small>${T('INSIDE', 'INNEN')}</small></div><button type="button" class="bell" data-a="shot:30_wake" aria-label="${T('Wake-up alarm', 'Wecker')}">${ic('bell')}</button>
+        <div class="big o">${S.room.toFixed(1)}°C<small>${T('INSIDE', 'INNEN')}</small></div><button type="button" class="bell ${S.c.kOn ? 'o' : ''}" data-a="go:wake" aria-label="${T('Wake-up alarm', 'Wecker')}">${ic('bell')}</button>
         <div class="big c" style="text-align:right">${Math.round(S.hum)}%<small>${T('HUMIDITY', 'FEUCHTE')}</small></div>
-        <button type="button" class="clk" data-a="shot:00b_set_date_time">${hhmm()}<span>${date}</span></button><button type="button" class="air" data-a="go:guard">${air}</button></div></div>
+        <button type="button" class="clk" data-a="clk">${hhmm()}<span>${date}</span></button><button type="button" class="air" data-a="go:health">${air}</button></div></div>
       <div class="card"><h3>${T('CONTROLS', 'BEDIENUNG')}<span class="o">${ic('list')}</span></h3><div class="tiles">
         ${tile({ n: T('LIGHTS', 'LICHT'), sub: T('icon = details ›', 'Symbol = Details ›'), v: nL ? nL + ' ON' : 'OFF', on: nL, c: 'yel', icon: 'bulb', a: 'lights', ia: 'go:lights', il: T('Light details', 'Licht Details') })}
         ${tile({ n: T('HEATER', 'HEIZUNG'), sub: T('swipe 1–10 · hold = details ›', 'wischen 1–10 · halten = Details ›'), v: hv, on: h.st, c: 'org', icon: 'fire', p: h.st >= 1 && h.st <= 3 ? h.lvl * 10 : 0, a: 'hint', h: 'go:heat', s: 'heat', ia: 'heat', il: T('Heater on or off', 'Heizung ein/aus') })}
@@ -223,9 +234,9 @@ const V = {
         ${tile({ n: Math.round(soc) + '%', sub: `${chg ? T('CHARGING', 'LADEN') : T('DISCHARGING', 'ENTLADEN')} ${p.v.toFixed(1)} V ${Math.abs(p.net).toFixed(1)} A`, v: (chg ? '+' : '') + Math.round(p.w) + ' W', on: 1, c: chg ? 'grn' : 'org', icon: 'bat', p: soc, a: 'go:bat' })}
         ${S.soc.map((s, i) => tile({ n: 'BAT ' + (i + 1), sub: '19°C', v: `${(p.v + (i ? -.01 : .01)).toFixed(2)} V &nbsp;${Math.round(s)}%`, on: 1, c: 'grn', p: s, a: 'go:bat' })).join('')}</div></div>
       <div class="card kg"><h3>STATUS<span class="c">${ic('lvl')}</span></h3><div class="tiles">
-        ${tile({ n: T('LEVEL', 'NIVEAU'), v: lv + ' ›', on: 1, c: S.slope ? 'org' : 'grn', a: 'go:level' })}
-        ${tile({ n: T('FRESH', 'FRISCH'), v: `${Math.round(S.fw)}L ${Math.round(S.tw)}°`, on: 1, c: wp <= 15 ? 'red' : 'grn', p: wp, a: 'go:ctrl' })}
-        ${tile({ n: T('WASTE', 'ABWASSER'), v: `${Math.round(S.ww)}L ${Math.round(S.tw + 1)}°`, on: 1, c: gp >= 85 ? 'red' : 'grn', p: gp, a: 'go:ctrl' })}</div></div>
+        ${tile({ n: T('LEVEL', 'NIVEAU'), v: lv + ' ›', on: !S.fLvl, c: bad ? 'org' : 'grn', a: 'go:level' })}
+        ${tile({ n: T('FRESH', 'FRISCH'), v: wOff ? '--' : `${Math.round(S.fw)}L ${Math.round(S.tw)}°`, on: !wOff, c: wp <= 15 ? 'red' : 'grn', p: wOff ? 0 : wp, a: 'go:ctrl' })}
+        ${tile({ n: T('WASTE', 'ABWASSER'), v: wOff ? '--' : `${Math.round(S.ww)}L ${Math.round(S.tw + 1)}°`, on: !wOff, c: gp >= 85 ? 'red' : 'grn', p: wOff ? 0 : gp, a: 'go:ctrl' })}</div></div>
       <div class="card"><h3>${T('LOADS', 'VERBRAUCHER')}<span class="o">${ic('plug')}</span></h3><div class="tiles">
         ${tile({ n: T('PUMP', 'PUMPE'), v: S.pump ? 'ON' : 'OFF', on: S.pump, c: 'cyn', icon: 'tap', a: 'load:pump' })}
         ${tile({ n: T('INVERTER', 'WR'), v: S.inv ? 'ON' : 'OFF', on: S.inv, c: 'org', icon: 'plug', a: 'load:inv' })}
@@ -253,12 +264,12 @@ const V = {
         <div class="prog" style="margin-top:14px"><i style="width:${S.table}%"></i></div><div class="s">${S.tabDir ? (S.tabWarn ? T('Warning: the table lamp flashes', 'Warnung: Tischlampe blinkt') : S.tabDir > 0 ? T('moving UP', 'fährt HOCH') : T('moving DOWN', 'fährt RUNTER')) : T('idle', 'bereit')}</div></div></div>`;
   },
   lights() {
-    return head('bulb', T('LIGHTS', 'LICHT'), 'yel', '12_lights_set') + `<div class="body"><div class="pn w"><div class="chs">${S.lights.map((v, i) => `<button type="button" class="ch ${v ? 'on' : ''}" data-a="ch:${i}" data-h="dim:${i}" data-k="dim:${i}"><b>CH${i + 1}</b><span>${v}%</span><small>${T('tap = on/off · hold = set', 'tippen = ein/aus · halten = einstellen')}</small></button>`).join('')}</div>
+    return head('bulb', T('LIGHTS', 'LICHT'), 'yel', 'sLights') + `<div class="body"><div class="pn w"><div class="chs">${S.lights.map((v, i) => `<button type="button" class="ch ${v ? 'on' : ''}" data-a="ch:${i}" data-h="dim:${i}" data-k="dim:${i}"><b>CH${i + 1}</b><span>${v}%</span><small>${T('tap = on/off · hold = set', 'tippen = ein/aus · halten = einstellen')}</small></button>`).join('')}</div>
       <div class="row wrap">${B('✓ ' + T('ALL ON', 'ALLE EIN'), 'all:1', 'on')}${B('✕ ' + T('ALL OFF', 'ALLE AUS'), 'all:0', 'fr')}${B('AUTO-DIM: ' + ONOFF(S.autodim), 'adim', S.autodim ? 'lg' : '')}</div></div></div>`;
   },
   heat() {
     const h = S.h, run = h.st >= 1 && h.st <= 3, st = (t, k, v, c) => `<div class="lab">${t}</div><div class="step">${B('−', k + ':-1', '', `aria-label="${t} −"`)}<div class="b v ${c}">${v}</div>${B('+', k + ':1', '', `aria-label="${t} +"`)}</div>`;
-    return head('fire', T('HEATER', 'HEIZUNG'), 'org', '08_heater_set') + `<div class="body fill"><div class="pn">${kv('Status:', hState(), h.st === 3 ? 'r' : h.st ? 'o' : 's')}${kv(T('Error:', 'Fehler:'), 'OK', 'g')}
+    return head('fire', T('HEATER', 'HEIZUNG'), 'org', 'sHeat') + `<div class="body fill"><div class="pn">${kv('Status:', hState(), h.st === 3 ? 'r' : h.st ? 'o' : 's')}${kv(T('Error:', 'Fehler:'), 'OK', 'g')}
       <div class="kv l">${T('Room Temperature', 'Raumtemperatur')}</div><div class="big1 c">${S.room.toFixed(1)}<small>°C</small></div>${kv(T('Body', 'Gerät'), Math.round(h.body) + '°C', 'y')}
       ${kv(T('Voltage', 'Spannung'), power().v.toFixed(1) + ' V', 'g', 1)}${kv(T('Fan', 'Lüfter'), h.st ? (h.st === 5 ? 0 : 1650 + h.lvl * 300) : 0, 'c')}${kv(T('Power Level', 'Leistung'), h.lvl, 'o')}
       ${kv(T('PUMP', 'PUMPE'), (h.st === 3 ? .6 + h.lvl * .4 : 0).toFixed(1) + ' Hz', 'y', 1)}${kv(T('Glow', 'Glüh'), (h.st === 2 ? 80 : 0) + '%', h.st === 2 ? 'o' : 's')}</div>
@@ -279,7 +290,7 @@ const V = {
   },
   bat() {
     const p = power(), sg = v => (v > 0 ? '+' : '') + v, c = p.net > 0 ? 'g' : 'o', b = (l, v, k) => `<div>${l}<b class="${k}">${v}</b></div>`;
-    return head('bat', T('BATTERY', 'BATTERIE'), 'grn', '04_battery_set') + `<div class="body"><div class="pn w bank">${b('SoC', Math.round(p.soc) + '%', 'g')}${b(T('Voltage', 'Spannung'), p.v.toFixed(2) + ' V', 'c')}${b(T('Current', 'Strom'), sg(p.net.toFixed(1)) + ' A', c)}${b(T('Power', 'Leistung'), Math.round(p.w) + ' W', c)}${b(T('Capacity', 'Kapazität'), CAP + ' Ah', '')}${b(p.net > 0 ? T('to full', 'bis voll') : T('to empty', 'bis leer'), hm(p.h), c)}${b('Online', '2/2', 'g')}</div>
+    return head('bat', T('BATTERY', 'BATTERIE'), 'grn', 'sBat') + `<div class="body"><div class="pn w bank">${b('SoC', Math.round(p.soc) + '%', 'g')}${b(T('Voltage', 'Spannung'), p.v.toFixed(2) + ' V', 'c')}${b(T('Current', 'Strom'), sg(p.net.toFixed(1)) + ' A', c)}${b(T('Power', 'Leistung'), Math.round(p.w) + ' W', c)}${b(T('Capacity', 'Kapazität'), CAP + ' Ah', '')}${b(p.net > 0 ? T('to full', 'bis voll') : T('to empty', 'bis leer'), hm(p.h), c)}${b('Online', '2/2', 'g')}</div>
       ${S.soc.map((s, i) => `<div class="pn"><div>${T('BATTERY', 'BATTERIE')} ${i + 1}</div><div class="big1 g">${Math.round(s)}<small>%</small></div><div class="prog"><i style="width:${s}%"></i></div>
       ${kv(T('Voltage', 'Spannung'), (p.v + (i ? -.01 : .01)).toFixed(2) + ' V', 'g')}${kv(T('Current', 'Strom'), sg((p.net * (i ? .49 : .51)).toFixed(1)) + ' A', c)}${kv(T('Power', 'Leistung'), Math.round(p.w * (i ? .49 : .51)) + ' W', c)}
       ${kv(T('TEMPERATURES', 'TEMPERATUREN'), '18°C &nbsp; 19°C', 'g', 1)}${kv('Min / Max', i ? '3326 / 3334 mV' : '3329 / 3336 mV', 'g', 1)}${kv('Balance', (i ? 8 : 7) + ' mV', 'g')}
@@ -287,18 +298,19 @@ const V = {
   },
   solar() {
     const p = power(), on = p.sol > .5, w = p.solW * 1.06;
-    return head('sun', 'SOLAR', 'yel') + `<div class="body fill"><div class="pn"><h4 class="y">SOLAR MPPT</h4>${kv(T('PV Voltage', 'PV Spannung'), (on ? 38.2 : 0).toFixed(1) + ' V', 'g')}${kv(T('PV Current', 'PV Strom'), (w / 38.2).toFixed(1) + ' A', 'g')}${kv(T('PV Power', 'PV Leistung'), Math.round(w) + ' W', 'g')}
+    return head('sun', 'SOLAR', 'yel', 'sSolar') + `<div class="body fill"><div class="pn"><h4 class="y">SOLAR MPPT</h4>${kv(T('PV Voltage', 'PV Spannung'), (on ? 38.2 : 0).toFixed(1) + ' V', 'g')}${kv(T('PV Current', 'PV Strom'), (w / 38.2).toFixed(1) + ' A', 'g')}${kv(T('PV Power', 'PV Leistung'), Math.round(w) + ' W', 'g')}
       <h4 style="margin-top:30px">${T('ALTERNATOR', 'LICHTMASCHINE')} DC-DC</h4>${kv(T('Starter Voltage', 'Starter Spannung'), '12.7 V', 'g')}${kv(T('DC-DC Current', 'DC-DC Strom'), '0.0 A', 's')}${kv(T('DC-DC Power', 'DC-DC Leistung'), '0 W', 's')}</div>
       <div class="pn"><h4>${T('STARTER BATTERY', 'STARTERBATTERIE')}</h4><div class="big1 g">12.70<small>V</small></div><div class="prog"><i style="width:97%"></i></div>${kv(T('Charge (est.)', 'Ladung (ca.)'), '~97 %', 'g')}${kv('Status', 'OK', 'g')}
       ${kv(T('Total Charge Power', 'Ladeleistung gesamt'), Math.round(p.solW + (S.shore ? 30 * p.v : 0)) + ' W', 'y', 1)}${kv(T('Controller', 'Regler'), '31°C', 'g', 1)}${kv(T('Service battery', 'Aufbaubatterie'), '19°C', 'g')}
       <div class="kv l"><b class="${on ? 'y' : 's'}">${on ? T('SOLAR CHARGING', 'SOLAR LÄDT') : T('no charge', 'keine Ladung')}</b></div></div></div>`;
   },
   level() {
-    const pi = S.slope ? -2.1 : .1, ro = S.slope ? 1.4 : -.1, R = Math.PI / 180;       // front lower, right lower
-    const hs = [[1, -1], [1, 1], [-1, -1], [-1, 1]].map(([f, r]) => f * 170 * Math.sin(pi * R) - r * 90 * Math.sin(ro * R)), mx = Math.max(...hs), c = S.slope ? 'r' : 'g';
-    return head('lvl', T('VAN LEVELING', 'VAN NIVELLIERUNG'), 'cyn', '06_level_set') + `<div class="body fill"><div class="pn" style="text-align:center"><div class="bub ${c}"><i style="left:${50 + ro * 16}%;top:${50 - pi * 16}%"></i></div>
-      <div class="row"><div class="lab">PITCH<div class="${c}" style="font-size:24px">${pi > 0 ? '+' : ''}${pi.toFixed(1)}°</div></div><div class="lab">ROLL<div class="${c}" style="font-size:24px">${ro > 0 ? '+' : ''}${ro.toFixed(1)}°</div></div></div><div class="${c}" style="font-size:28px;margin-top:20px">${S.slope ? T('NOT LEVEL', 'NICHT WAAGERECHT') : '✓ ' + T('LEVEL', 'WAAGERECHT')}</div></div>
-      <div class="pn" style="text-align:center"><h4>${T('WHEEL BLOCKS', 'AUFFAHRKEILE')}</h4><div class="d">${T('FRONT', 'VORNE')}</div><div class="whl">${hs.map((h, i) => { const cm = S.slope ? mx - h : 0, n = Math.round(cm / 2.5); return `<div class="${n > 4 ? 'r' : n > 2 ? 'o' : n ? 'y' : 'g'}"><small>${['FL', 'FR', 'RL', 'RR'][i]}</small>${n}<em>${cm.toFixed(1)} cm</em></div>`; }).join('')}</div><div class="d" style="margin-top:16px">${T('REAR', 'HINTEN')}</div></div></div>`;
+    if (S.fLvl) return head('lvl', T('VAN LEVELING', 'VAN NIVELLIERUNG'), 'cyn', 'sLevel') + `<div class="body"><div class="pn w r" style="font-size:26px;text-align:center;padding:60px 16px">${T('No data from the level sensor', 'Keine Daten vom Neigungssensor')}<p>${T('See SETTINGS → DIAGNOSTICS.', 'Siehe EINSTELLUNGEN → DIAGNOSE.')}</p></div></div>`;
+    const [pi, ro] = tilt(), R = Math.PI / 180, bad = Math.max(Math.abs(pi), Math.abs(ro)) > S.c.vL;
+    const hs = [[1, -1], [1, 1], [-1, -1], [-1, 1]].map(([f, r]) => f * S.c.vB / 2 * Math.sin(pi * R) - r * S.c.vT / 2 * Math.sin(ro * R)), mx = Math.max(...hs), c = bad ? 'r' : 'g';
+    return head('lvl', T('VAN LEVELING', 'VAN NIVELLIERUNG'), 'cyn', 'sLevel') + `<div class="body fill"><div class="pn" style="text-align:center"><div class="bub ${c}"><i style="left:${50 + ro * 16}%;top:${50 - pi * 16}%"></i></div>
+      <div class="row"><div class="lab">PITCH<div class="${c}" style="font-size:24px">${pi > 0 ? '+' : ''}${pi.toFixed(1)}°</div></div><div class="lab">ROLL<div class="${c}" style="font-size:24px">${ro > 0 ? '+' : ''}${ro.toFixed(1)}°</div></div></div><div class="${c}" style="font-size:28px;margin-top:20px">${bad ? T('NOT LEVEL', 'NICHT WAAGERECHT') : '✓ ' + T('LEVEL', 'WAAGERECHT')}</div></div>
+      <div class="pn" style="text-align:center"><h4>${T('WHEEL BLOCKS', 'AUFFAHRKEILE')}</h4><div class="d">${T('FRONT', 'VORNE')}</div><div class="whl">${hs.map((h, i) => { const cm = bad ? mx - h : 0, n = Math.round(cm / S.c.vH); return `<div class="${n > 4 ? 'r' : n > 2 ? 'o' : n ? 'y' : 'g'}"><small>${['FL', 'FR', 'RL', 'RR'][i]}</small>${n}<em>${cm.toFixed(1)} cm</em></div>`; }).join('')}</div><div class="d" style="margin-top:16px">${T('REAR', 'HINTEN')}</div></div></div>`;
   },
   guard() {
     const pr = S.storm ? 1002.4 : 1013.2, al = S.alarm || S.smoke || S.sec === 4, a = (k, v, c = '') => `<span>${k}</span><b class="${c}">${v}</b>`;
@@ -307,7 +319,7 @@ const V = {
       <div class="pn"><h4>${T('SECURITY + HAZARD', 'SICHERHEIT + GEFAHR')}</h4><div class="air7">${a(T('Presence', 'Präsenz'), S.away ? T('empty', 'leer') : T('PRESENT', 'ANWESEND'), S.away ? 's' : 'c')}${a(T('Guard', 'Wächter'), S.sec > 1 ? T('ARMED', 'SCHARF') : S.sec ? T('ARMING...', 'SCHALTET...') : T('disarmed', 'unscharf'), S.sec ? 'r' : 's')}${a(T('Smoke / H2', 'Rauch / H2'), (S.smoke ? 71 : 3) + ' %', S.smoke ? 'r' : 'g')}</div>
       <div class="${al ? 'r' : 's'}" style="font-size:40px;margin-top:26px">${S.smoke ? T('SMOKE/H2', 'RAUCH/H2') : S.alarm ? T('GAS ALARM', 'GASALARM') : S.sec === 4 ? T('INTRUDER', 'EINBRUCH') : 'OK'}</div></div>
       <div class="pn w"><h4>${T('CONTROL', 'STEUERUNG')}</h4><div class="row wrap">${B('⚠ ' + T('SECURITY', 'SICHERHEIT'), 'go:sec', S.sec ? 'fr' : '')}${B(T('GAS GUARD', 'GAS-WÄCHTER'), 'gasarm', S.gasArm ? 'on' : '')}${B(T('KLAXON', 'HUPE'), 'testK', S.testK ? 'fy' : '')}${B(T('SIREN', 'SIRENE'), 'testS', S.testS ? 'fy' : '')}${B('✓ ' + T('CLEAR', 'LÖSCHEN'), 'clear')}</div>
-      <div class="row wrap">${B(S.co2vent ? T('CO2 VENT: AUTO', 'CO2 LÜFTUNG: AUTO') : T('CO2 VENT: OFF', 'CO2 LÜFTUNG: AUS'), 'co2v', S.co2vent ? 'on' : '')}${B(S.gasKlx ? T('GAS ALARM: + KLAXON', 'GASALARM: + HUPE') : T('GAS ALARM: SIREN ONLY', 'GASALARM: NUR SIRENE'), 'gklx', 'lc')}</div>
+      <div class="row wrap">${B(S.co2vent ? T('CO2 VENT: AUTO', 'CO2 LÜFTUNG: AUTO') : T('CO2 VENT: OFF', 'CO2 LÜFTUNG: AUS'), 'co2v', S.co2vent ? 'on' : '')}${B(S.gasKlx ? T('GAS ALARM: + KLAXON', 'GASALARM: + HUPE') : T('GAS ALARM: SIREN ONLY', 'GASALARM: NUR SIRENE'), 'gklx', 'lc')}${B(T('HEALTH', 'GESUNDHEIT'), 'go:health', '')}</div>
       <p>${T('CO2: above 1200 ppm the lids open and the fans run at 10 %; below 900 ppm they close. Gas: ventilation day and night, siren only at night, buzzer by day. Smoke/H2: siren at any time.', 'CO2: über 1200 ppm öffnen die Luken, Lüfter 10 %; unter 900 ppm schließen sie. Gas: Lüftung Tag und Nacht, Sirene nur nachts, tagsüber Summer. Rauch/H2: Sirene jederzeit.')}</p></div></div>`;
   },
   sec() {
@@ -318,8 +330,7 @@ const V = {
     return head('lock', T('SECURITY', 'SICHERHEIT'), 'red') + `<div class="sec"><div>${pad()}<div style="max-width:424px;margin:16px auto 0">${B(S.pinMode ? T('CANCEL', 'ABBRUCH') : T('CHANGE PIN', 'PIN ÄNDERN'), 'chpin', 'lc', 'style="width:100%"')}</div></div>
       <div class="st"><h3 class="${c}">${t}</h3><p>${s}</p>${dots()}<div class="s" style="margin:14px 0 18px">${T('Demo PIN', 'Demo-PIN')}: ${S.pin}</div>${B('⚠ ' + T('SECURITY ON', 'SICHERHEIT EIN'), 'arm', 'lr', `style="width:100%;min-height:100px;font-size:19px" ${S.sec ? 'disabled' : ''}`)}
       <div class="c" style="font-size:15px;margin:22px 0 6px">${T('GAS KLAXON HOURS', 'GAS-SIRENE ZEITEN')}</div>${hr(T('From', 'Von'), 'gf', S.gFrom)}${hr(T('To', 'Bis'), 'gt', S.gTo)}</div></div>`;
-  },
-  shot() { return `<button type="button" class="shot" data-a="go:${S.from || 'home'}"><img src="img/${lang}/${S.shot}.webp" alt="${T('Screenshot of this screen', 'Bild dieser Seite')}"><span>${T('Picture only in this demo. Tap to go back.', 'In dieser Demo nur ein Bild. Tippen = zurück.')}</span></button>`; }
+  }
 };
 const pad = () => `<div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => B(n, 'pin:' + n)).join('')}${B('✕', 'pin:x', 'x', `aria-label="${T('Clear', 'Löschen')}"`)}${B(0, 'pin:0')}${B('⌫', 'pin:b', 'x', `aria-label="${T('Delete digit', 'Ziffer löschen')}"`)}</div>`;
 const dots = () => `<div class="dots ${S.bad ? 'bad' : ''}" role="status" aria-label="${S.bad ? T('Wrong PIN', 'Falsche PIN') : S.buf.length + '/4'}">${[0, 1, 2, 3].map(i => `<i>${S.bad ? '✕' : S.buf[i] ? '•' : ''}</i>`).join('')}</div>`;
@@ -330,6 +341,8 @@ const HELP = {
   heat: ['Switch the thermostat on and raise MIN above the room temperature: the heater starts by itself.', 'Thermostat einschalten und MIN über die Raumtemperatur stellen: Die Heizung startet von selbst.'],
   fans: ['Choose a speed, then IN or OUT. The lid opens by itself in AUTO.', 'Stufe wählen, dann IN oder OUT. In AUTO öffnet die Luke von selbst.'],
   sec: ['Press SECURITY ON, then "Nobody home". Switch it off again: someone comes in and the countdown starts.', 'SICHERHEIT EIN drücken, dann „Niemand da“. Wieder ausschalten: Jemand kommt herein und der Countdown läuft.'],
+  set: ['Tap a section to change its settings. The dots on the right show which modules are answering.', 'Bereich antippen, um seine Einstellungen zu ändern. Die Punkte rechts zeigen, welche Module antworten.'],
+  diag: ['Tap a module to see its checks. Then press one of the faults next to the display and watch what turns yellow or red.', 'Modul antippen, um seine Prüfungen zu sehen. Dann neben dem Display einen Fehler drücken und sehen, was gelb oder rot wird.'],
   _: ['The values are simulated and react to what you switch on. Try the situations next to the display.', 'Die Werte sind simuliert und reagieren auf deine Eingaben. Probiere die Situationen neben dem Display.']
 };
 function modal() {
@@ -339,16 +352,17 @@ function modal() {
   if (m.t === 'stby') c = `<h3>STBY</h3><p>${T('For driving: lights, boiler, inverter, pump, WC fan and heater go off, the roof lids close. The fridge stays on.', 'Für die Fahrt: Licht, Boiler, Wechselrichter, Pumpe, WC-Lüfter und Heizung gehen aus, die Dachluken schließen. Der Kühlschrank bleibt an.')}</p><div class="row">${B(T('CANCEL', 'ABBRUCH'), 'close')}${B(T('STBY ON', 'STBY EIN'), 'stbyon', 'fy')}</div>`;
   if (m.t === 'stbypin') c = `<h3>${T('STBY is active', 'STBY ist aktiv')}</h3><p>${T('Enter the PIN to end it. Demo PIN', 'PIN eingeben zum Beenden. Demo-PIN')}: ${S.pin}</p>${dots()}${pad()}<div style="margin-top:14px">${B(T('CANCEL', 'ABBRUCH'), 'close', '', 'style="width:100%"')}</div>`;
   if (m.t === 'dim') c = `<h3 class="y">CH${m.ch + 1}: ${S.lights[m.ch]}%</h3><div class="track" style="height:70px;margin-bottom:18px" data-s="dim" tabindex="0" role="slider" aria-label="${T('Brightness', 'Helligkeit')}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${S.lights[m.ch]}"><div><i style="width:${S.lights[m.ch]}%"></i></div></div>${B('✓ ' + T('DONE', 'FERTIG'), 'close', 'on', 'style="width:100%"')}`;
+  if (m.t === 'ring') c = `<h3 class="y">${T('WAKE-UP', 'WECKER')} ${hhmm()}</h3><div class="row">${B('SNOOZE', 'snooze', '', 'style="min-height:90px"')}${B('STOP', 'rstop', 'fr', 'style="min-height:90px"')}</div>`;
+  if (m.t === 'clk') { const q = (k, l) => `<div style="text-align:center"><div class="big1 g" style="margin-bottom:10px">${String(m[k]).padStart(2, '0')}</div><div class="row">${B('−', `clkn:${k}:-1`, '', `aria-label="${l} −"`)}${B('+', `clkn:${k}:1`, '', `aria-label="${l} +"`)}</div><div class="s">${l}</div></div>`; c = `<h3>${T('SET TIME', 'UHRZEIT EINSTELLEN')}</h3><div class="row" style="gap:40px;margin:20px 0">${q('h', T('HOUR', 'STUNDE'))}${q('m', T('MINUTE', 'MINUTE'))}</div><div class="row">${B(T('CANCEL', 'ABBRUCH'), 'close')}${B('✓ SET', 'clkset', 'lg')}</div>`; }
   return `<div class="ov" data-a="bg"><div class="dlg" role="dialog" aria-modal="true" data-a="nop">${c}</div></div>`;
 }
 
 /* ── actions ── */
 const A = {
-  nop() {}, close() { S.modal = null; }, bg() { S.modal = null; }, help() { S.modal = { t: 'help' }; },
-  go(s) { S.scr = s; S.modal = null; S.buf = ''; S.bad = false; S.pinMode = ''; if (narrow()) bezel.scrollIntoView({ block: 'start' }); },
-  shot(n) { S.from = S.scr; S.shot = n; S.scr = 'shot'; },
+  nop() {}, close() { S.modal = null; }, bg() { if (S.modal && S.modal.t === 'ring') S.ring = 0; S.modal = null; }, help() { S.modal = { t: 'help' }; },
+  go(s) { if (S.scr !== s) { if (s === 'home') S.hist = []; else S.hist.push(S.scr); } S.scr = s; S.modal = null; S.buf = ''; S.bad = false; S.pinMode = ''; if (narrow()) bezel.scrollIntoView({ block: 'start' }); },
   hint() { toast('Round icon = on/off, swipe = power, hold = details', 'Rundes Symbol = ein/aus, wischen = Leistung, halten = Details'); },
-  audio() { S.audio = !S.audio; }, mute() { S.mute = !S.mute; }, full() { S.mute = false; S.vol = 100; },
+  audio() { S.audio = !S.audio; }, mute() { S.mute = !S.mute; }, full() { S.mute = false; S.vol = volMax(); },
   lights() { S.lights.some(Boolean) ? A.all(0) : A.all(2); },
   all(v) { v = +v; if (gate(v)) return; S.dimSave = null; S.lights = S.lights.map((x, i) => { if (x) S.last[i] = x; return v === 0 ? 0 : v === 2 && i > 3 ? 0 : x || S.last[i]; }); },
   ch(i) { i = +i; if (gate(!S.lights[i])) return; if (S.lights[i]) { S.last[i] = S.lights[i]; S.lights[i] = 0; } else S.lights[i] = S.last[i]; },
@@ -371,7 +385,7 @@ const A = {
   fv() { if (S.owner === 'purge' || gate(true)) return; userFan(); bothFans(2, 50, 3, 50, 100); }, fo() { if (S.owner === 'purge') return; userFan(); fansOff(); },
   load(k) { if (k === 'fridge' && gate(true)) return; load(k, !S[k]); if (k === 'shore') S.chgAuto = false; }, chga() { S.chgAuto = !S.chgAuto; },
   wc() { if (gate(true)) return; S.wc = S.wc === 'auto' ? 'on1' : S.wc === 'off' ? 'auto' : 'off'; }, wcm(m) { if (!gate(m !== 'off')) S.wc = m; },
-  drain(k) { if (gate(!S['drain' + k])) return; if (S.frostOpen) return toast('Frost protection keeps the valves open', 'Frostschutz hält die Ventile offen'); S['drain' + k] = !S['drain' + k]; },
+  drain(k) { if (gate(!S['drain' + k])) return; if (S.frostOpen && !S.frostDone) return toast('Frost protection controls the valves', 'Der Frostschutz steuert die Ventile'); S['drain' + k] = !S['drain' + k]; },
   tab(d) { d = +d; if (!d) { S.tabDir = 0; return; } if (gate(true)) return; if (!S.leg) return toast('Unfold the support leg first', 'Erst das Stützbein ausklappen'); S.tabDir = d; S.tabWarn = 4; },
   gasarm() { S.gasArm = !S.gasArm; if (!S.gasArm && S.alarm) endPurge('Gas guard off: ventilation stopped.', 'Gas-Wächter aus: Lüftung beendet.'); }, co2v() { S.co2vent = !S.co2vent; }, gklx() { S.gasKlx = !S.gasKlx; },
   testK() { S.testK = 3; }, testS() { S.testS = 3; },
@@ -387,14 +401,18 @@ const A = {
     if (S.pinMode === 'new') { S.pin = v; S.pinMode = ''; return toast('✓ PIN CHANGED', '✓ PIN GEÄNDERT'); }
     if (v !== S.pin) { S.bad = true; return; }
     if (S.pinMode === 'old') { S.pinMode = 'new'; return; }
-    if (S.modal && S.modal.t === 'stbypin') { S.stby = false; S.modal = null; S.wc = S.wcBefore || 'auto'; log('STBY ended. The loads stay off until you switch them on.', 'STBY beendet. Die Verbraucher bleiben aus, bis man sie einschaltet.'); return toast('✓ STBY OFF', '✓ STBY AUS'); }
+    if (!S.modal && S.scr === 'diag') { S.dOpen = true; return; }
+    if (!S.modal && S.scr === 'sLevel') { S.calOpen = true; return; }
+    if (S.modal && S.modal.t === 'stbypin') { S.stby = S.keepHeat = false; S.modal = null; S.wc = S.wcBefore || 'auto'; log('STBY ended. The loads stay off until you switch them on.', 'STBY beendet. Die Verbraucher bleiben aus, bis man sie einschaltet.'); return toast('✓ STBY OFF', '✓ STBY AUS'); }
     if (S.sec) { S.sec = 0; log('PIN correct: alarm system disarmed.', 'PIN richtig: Alarmanlage unscharf.'); }
   }
 };
 function setFans(sp) { if (S.owner === 'purge') return toast('Gas purge is running', 'Gas-Spülung läuft'); if (gate(sp)) return; userFan(); if (sp) { S.f.forEach(f => f.set = sp); bothFans(2, sp, 3, sp, 100); } else fansOff(); }
+const volMax = () => { const c = S.c, h = hour(); return c.nOn && (c.nF <= c.nT ? h >= c.nF && h < c.nT : h >= c.nF || h < c.nT) ? c.nM : 100; };
 const SL = {      // sliders: get / set 0..100, arrow-key step
-  vol: { g: () => S.vol, s: v => { S.vol = Math.round(v); S.mute = false; }, d: 5 },
+  vol: { g: () => S.vol, s: v => { S.vol = Math.min(Math.round(v), volMax()); S.mute = false; }, d: 5 },
   dim: { g: () => S.lights[S.modal.ch], s: v => { S.lights[S.modal.ch] = Math.round(v / 5) * 5; if (v >= 5) S.last[S.modal.ch] = S.lights[S.modal.ch]; }, d: 5 },
+  bright: { g: () => S.c.bright, s: v => { S.c.bright = clamp(Math.round(v), 10, 97); S.saved = true; }, d: 5 }, sub: { g: () => S.c.sub, s: v => { S.c.sub = Math.round(v); S.saved = true; }, d: 5 },
   heat: { g: () => S.h.lvl * 10, s: v => { S.h.lvl = clamp(Math.ceil(v / 10), 1, 10); }, d: 10 },
   fan: { g: () => Math.max(S.f[0].sp, S.f[1].sp), s: v => setFans(Math.round(v / 10) * 10), d: 10 }
 };
@@ -440,10 +458,222 @@ const SC = [
   ['storm', 'Storm coming', 'Sturm zieht auf', on => on && log('Air pressure fell 4.6 hPa in 3 h: storm warning on the INFO card.', 'Luftdruck fiel 4,6 hPa in 3 h: Sturmwarnung auf der INFO-Karte.')],
   ['night', 'Night', 'Nacht', on => { S.clock = (on ? 23 * 60 + 10 : 14 * 60 + 20) * 60; log(on ? 'It is 23:10: no solar power, night rules apply.' : 'It is 14:20: day rules apply.', on ? 'Es ist 23:10: kein Solarstrom, Nachtregeln gelten.' : 'Es ist 14:20: Tagregeln gelten.'); }],
   ['slope', 'Sloping ground', 'Schräger Platz', () => {}],
+  ['drive', 'Driving', 'Fahrt', on => log(on ? 'The camper is driving.' : 'The camper has stopped.', on ? 'Der Camper fährt.' : 'Der Camper steht.')],
   ['leg', 'Table leg unfolded', 'Stützbein ausgeklappt', () => {}],
-  ['refill', 'Refill the tanks', 'Tanks füllen', () => { S.refill = false; S.fw = 55; S.ww = 8; log('Fresh water full, waste water emptied.', 'Frischwasser voll, Abwasser geleert.'); }]
+  ['refill', 'Refill the tanks', 'Tanks füllen', () => { S.refill = false; S.fw = 55; S.ww = 8; log('Fresh water full, waste water emptied.', 'Frischwasser voll, Abwasser geleert.'); }],
+  ['fLvl', 'Fault: level sensor', 'Fehler: Neigungssensor', on => { if (on) S.err.hub++; log(on ? 'The level sensor does not answer: see DIAGNOSTICS → HUB.' : 'The level sensor answers again.', on ? 'Der Neigungssensor antwortet nicht: siehe DIAGNOSE → HUB.' : 'Der Neigungssensor antwortet wieder.'); }],
+  ['fWater', 'Fault: water module silent', 'Fehler: Wassermodul stumm', on => log(on ? 'The water module has stopped sending.' : 'The water module is sending again.', on ? 'Das Wassermodul sendet nicht mehr.' : 'Das Wassermodul sendet wieder.')],
+  ['fHot', 'Fault: power box gets hot', 'Fehler: Stromkasten wird heiß', on => on && log('The power box is getting warm.', 'Der Stromkasten wird warm.')]
 ];
 $('sc').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const c = SC[+b.dataset.i]; S[c[0]] = !S[c[0]]; c[3](S[c[0]]); render(); });
+
+/* ── SETUP pages: one table of values, one stepper; ranges and defaults as in the manual ── */
+const H2 = v => String(v).padStart(2, '0') + ':00', OFF0 = u => v => v ? v + u : T('OFF', 'AUS'), U = u => v => v + u;
+const CF = {      // default, min, max, step, text, wraps around
+  lnF: [21, 0, 23, 1, H2, 1], lnT: [6, 0, 23, 1, H2, 1], lIdle: [5, 1, 30, 1, U(' min')], lNch: [1, 1, 6, 1, v => 'CH' + v, 1], lNp: [20, 5, 100, 5, U('%')], lDch: [1, 1, 6, 1, v => 'CH' + v, 1], lDp: [0, 0, 100, 5, OFF0('%')],
+  bV: [0, 0, 15, .5, v => v ? v.toFixed(1) + ' V' : T('OFF', 'AUS')], bS: [0, 0, 50, 5, OFF0('%')],
+  fF: [40, 10, 100, 10, U('%')], fR: [50, 10, 100, 10, U('%')], cT: [25, 15, 40, 1, U('°C')], cH: [65, 40, 90, 5, U('%')],
+  hP: [5, 1, 10, 1, U('')], hA: [4, 1, 12, 1, v => mon(v), 1], hB: [9, 1, 12, 1, v => mon(v), 1],
+  vB: [340, 100, 600, 10, U(' cm')], vT: [180, 100, 300, 10, U(' cm')], vH: [2.5, .5, 20, .1, v => v.toFixed(1) + ' cm'], vL: [.5, .2, 3, .1, v => v.toFixed(1) + '°'],
+  dU: [1, -12, 14, 1, v => 'UTC' + (v < 0 ? '' : '+') + v], dC: [.5, 0, 5, .5, v => v ? v.toFixed(1) + ' A' : T('OFF', 'AUS')], dF: [22, 0, 23, 1, H2, 1], dT: [6, 0, 23, 1, H2, 1],
+  ...Object.fromEntries(['w1', 'w2', 'w4'].flatMap(k => [[k + 'b', [3, 0, 10, 1, U('×')]], [k + 'r', [30, 0, 120, 5, U(' min')]]])), w3b: [2, 0, 10, 1, U('×')],
+  ...Object.fromEntries(['boiler', 'pump', 'inv'].flatMap(k => [['o' + k, [10, 1, 120, 1, U(' min')]], ['b' + k, [k === 'inv' ? 0 : 1, 0, 30, 1, v => v ? v + ' min' : T('never (by hand)', 'nie (von Hand)')]]])),
+  rM: [6, 1, 8, 1, v => v + ' = ' + (v * .75).toFixed(2) + ' m'], rS: [6, 1, 8, 1, v => v + ' = ' + (v * .75).toFixed(2) + ' m'], rN: [60, 5, 300, 5, U(' s')],
+  p1: [35, 10, 60, 1, U('°C')], p2: [28, 5, 50, 1, U('°C')], p3: [50, 30, 90, 1, U('°C')], p4: [65, 35, 100, 1, U('°C')], p5: [45, 10, 120, 5, U(' s')], p6: [30, 5, 100, 5, U(' A')],
+  aX: [80, 40, 150, 5, U(' Hz')], aD: [0, 0, 10, .5, v => v.toFixed(1) + ' ms'], aB: [0, -10, 10, 1, v => (v > 0 ? '+' : '') + v], aF: [0, -10, 10, 1, v => (v > 0 ? '+' : '') + v],
+  ...Object.fromEntries([0, 1, 2, 3, 4].map(i => ['q' + i, [0, -10, 10, 1, v => (v > 0 ? '+' : '') + v]])), nF: [22, 0, 23, 1, H2, 1], nT: [7, 0, 23, 1, H2, 1], nM: [60, 0, 100, 5, U('%')],
+  kH: [7, 0, 23, 1, U(''), 1], kM: [0, 0, 55, 5, v => String(v).padStart(2, '0'), 1], kR: [60, 10, 180, 10, U(' s')], kS: [5, 1, 30, 1, U(' min')],
+  hW: [35, 28, 38, 1, U('°C')], hC: [5, 1, 12, 1, U('°C')], hF: [22, 0, 23, 1, H2, 1], hT: [7, 0, 23, 1, H2, 1]
+};
+const SW = { cTon: 0, cHon: 0, hSum: 0, hAuto: 1, hKeep: 1, dst: 1, night: 0, fboiler: 1, fpump: 1, finv: 1, shoreKeep: 1, mono: 0, phase: 0, nOn: 0, kOn: 0, kSir: 1, hOn: 1, van6: 0, bt: 1 };
+const mon = m => (lang === 'de' ? ['JAN', 'FEB', 'MÄR', 'APR', 'MAI', 'JUN', 'JUL', 'AUG', 'SEP', 'OKT', 'NOV', 'DEZ'] : ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'])[m - 1];
+const cfgFresh = () => ({ ...Object.fromEntries(Object.entries(CF).map(([k, v]) => [k, v[0]])), ...SW, bright: 80, sub: 50, preset: 'FLAT', gate: 0, gm: [50, 50, 40, 30, 20, 15, 15, 15, 15], gs: [0, 0, 40, 40, 30, 30, 20, 20, 20], days: [1, 1, 1, 1, 1, 0, 0] });
+const sp = (l, k, c = 'y') => { const v = S.c[k], t = CF[k][4](v); return `<div class="set"><span>${l}</span>${B('−', `n:${k}:-1`, '', `aria-label="${l} −"`)}<b class="${c}">${t}</b>${B('+', `n:${k}:1`, '', `aria-label="${l} +"`)}</div>`; };
+const tg = (l, k) => `<div class="set"><span>${l}</span>${B(ONOFF(S.c[k]), 'sw:' + k, S.c[k] ? 'lg' : '', `style="grid-column:2/-1" aria-label="${l}" aria-pressed="${!!S.c[k]}"`)}</div>`;
+const h4 = t => `<h4>${t}</h4>`, note = t => `<p>${t}</p>`, sep = '<hr>';
+const bar = (k, v, l) => `<div class="track" style="margin:4px 14px 18px 4px" data-s="${k}" tabindex="0" role="slider" aria-label="${l}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${v}"><div><i style="width:${v}%"></i></div></div>`;
+const page = (icon, en, de, col, body, cls = '') => head(icon, T(en, de), col) + `<div class="body ${cls}">${body}</div>`;
+const pn = (x, w) => `<div class="pn ${w ? 'w' : ''}">${x}</div>`;
+const down = k => S.down[k] > 0;                                  // a module that is silent right now
+const CONN = [['water', 'Water', 'Wasser'], ['ble', 'Battery A', 'Batterie A'], ['ble', 'Battery B', 'Batterie B'], ['ble', 'Solar', 'Solar'], ['ble', 'Heater', 'Heizung'], ['level', 'Level', 'Nivellierung'], ['hub', 'Lights', 'Licht'], ['hub', 'Fan front', 'Lüfter vorn'], ['hub', 'Fan rear', 'Lüfter hinten'], ['hub', 'WC', 'WC'], ['hub', 'Guard', 'Wächter'], ['hub', 'Power (X8)', 'Strom (X8)'], ['audio', 'Audio', 'Audio']];
+const silent = k => k === 'water' ? S.fWater || down('hub') : k === 'level' ? S.fLvl || down('hub') : k === 'audio' ? down('audio') : down('hub');
+const upt = () => { const s = 73 * 3600 + 1800 + S.t; return `${Math.floor(s / 3600)}h${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`; };
+
+Object.assign(V, {
+  set() {
+    const n = (i, t, c, a) => `<button type="button" class="nav" style="--c:var(--${c})" data-a="go:${a}">${ic(i)}<span>${t}</span></button>`;
+    return page('gear', 'SETTINGS', 'EINSTELLUNGEN', 'cyn', pn(`${h4(T('SECTION SETTINGS', 'BEREICHE'))}<div class="navs">${n('bulb', T('LIGHTS', 'LICHT'), 'yel', 'sLights')}${n('bat', T('BATTERY', 'BATTERIE'), 'grn', 'sBat')}${n('fan', T('FANS', 'LÜFTER'), 'cyn', 'sFans')}${n('fire', T('HEATER', 'HEIZUNG'), 'org', 'sHeat')}${n('sun', 'SOLAR', 'yel', 'sSolar')}${n('lvl', T('LEVEL', 'NIVEAU'), 'cyn', 'sLevel')}</div>${sep}
+      ${h4('SYSTEM')}<div class="navs">${n('spk', 'AUDIO', 'cyn', 'aud')}${n('gear', 'DISPLAY', 'sec', 'sDisp')}${n('list', T('MODULES', 'MODULE'), 'sec', 'mods')}${n('scope', T('DIAGNOSTICS', 'DIAGNOSE'), 'grn', 'diag')}${n('van', 'RADAR', 'cyn', 'radar')}${n('plug', T('AWAY LOADS', 'ABWESEND'), 'org', 'sAway')}</div>${sep}
+      <div class="g">✓ ${T('Settings are saved with BACK', 'Mit ZURÜCK wird gespeichert')}</div>`)
+      + pn(`${h4(T('CONNECTIONS', 'VERBINDUNGEN'))}<div class="conn">${CONN.map(c => { const x = silent(c[0]); return `<div><i class="${x ? 'r' : 'g'}">●</i><span>${T(c[1], c[2])}</span><b class="${x ? 'r' : 'g'}">${x ? '---' : (S.t + c[1].length) % 3 + 's'}</b></div>`; }).join('')}</div>${sep}
+      ${h4('SYSTEM INFO')}${kv('Disp up', upt())}${kv('RX pkts', 18452 + S.t * 9, 'g')}${kv('TX', '99%', 'g')}${sep}${h4('FIRMWARE')}${kv(T('Version', 'Version'), 'CamperHub v4.2', 'g')}${kv(T('Restarts', 'Neustarts'), 'brownout 0 &nbsp; panic 0 &nbsp; wdt 0', 'y')}${kv('RTC', T('OK (battery backed)', 'OK (mit Batterie)'), 'g')}`), 'fill sets');
+  },
+  sLights: () => page('bulb', 'LIGHTS SETTINGS', 'LICHT-EINSTELLUNGEN', 'yel', pn(h4(T('NIGHT HOURS', 'NACHTSTUNDEN')) + sp(T('From', 'Von'), 'lnF', 'c') + sp(T('To', 'Bis'), 'lnT', 'c') + note(T('At night the NIGHT channel stays on as a night light, by day the DAY channel applies.', 'Nachts bleibt der NACHT-Kanal als Nachtlicht an, tagsüber gilt der TAG-Kanal.')))
+    + pn(h4(T('AUTO-DIM (PRESENCE)', 'AUTO-DIM (ANWESENHEIT)')) + `<div class="set"><span>AUTO-DIM</span>${B(ONOFF(S.autodim), 'adim', S.autodim ? 'lg' : '', 'style="grid-column:2/-1"')}</div>` + sp(T('No motion', 'Keine Bewegung'), 'lIdle', 'g') + sp(T('NIGHT ch', 'NACHT Kanal'), 'lNch') + sp(T('NIGHT %', 'NACHT %'), 'lNp') + sp(T('DAY ch', 'TAG Kanal'), 'lDch', 'o') + sp(T('DAY %', 'TAG %'), 'lDp', 'o') + note(T('Try it: press "Nobody home" next to the display. 5 minutes take 5 seconds here.', 'Ausprobieren: neben dem Display „Niemand da“ drücken. 5 Minuten dauern hier 5 Sekunden.'))), 'fill'),
+  sBat: () => page('bat', 'BATTERY SETTINGS', 'BATTERIE-EINSTELLUNGEN', 'grn', pn(h4(T('CONNECTION', 'VERBINDUNG')) + kv('Status', T('Connected', 'Verbunden'), 'g') + kv(T('Packets received', 'Pakete empfangen'), 18452 + S.t, 'g') + kv(T('Last update', 'Letzte Meldung'), S.t % 2 + 's'))
+    + pn(h4(T('ALARM SETTINGS', 'ALARME')) + sp(T('Low Voltage Alarm', 'Spannung niedrig'), 'bV') + sp(T('Low SOC Alarm', 'Ladung niedrig'), 'bS') + note(T('The buzzer beeps when the weaker battery reaches this value. OFF = no alarm.', 'Der Summer piept, wenn die schwächere Batterie diesen Wert erreicht. AUS = kein Alarm.'))), 'fill'),
+  sFans: () => page('fan', 'FAN SETUP', 'LÜFTER-EINSTELLUNGEN', 'cyn', pn(h4('SYNC SPEEDS') + sp(T('FRONT (in)', 'VORNE (rein)'), 'fF', 'c') + sp(T('REAR (out)', 'HINTEN (raus)'), 'fR', 'o') + note(T('Used by AUTO CLIMATE: front in, rear out.', 'Gilt für AUTO CLIMATE: vorne rein, hinten raus.')))
+    + pn(h4('AUTO CLIMATE') + tg(T('TEMPERATURE', 'TEMPERATUR'), 'cTon') + sp(T('Start above', 'Start über'), 'cT', 'o') + tg(T('HUMIDITY', 'FEUCHTE'), 'cHon') + sp(T('Start above', 'Start über'), 'cH', 'c') + note(`${T('Now', 'Jetzt')}: ${S.room.toFixed(1)} °C, ${Math.round(S.hum)} %. ${T('Set a value below that and leave with BACK: the fans start if nobody uses them.', 'Wert darunter stellen: Die Lüfter starten, wenn sie frei sind.')}`)), 'fill'),
+  sHeat: () => page('fire', 'HEATER SETTINGS', 'HEIZUNG-EINSTELLUNGEN', 'org', pn(h4(T('DEFAULT SETTINGS', 'STANDARDWERTE')) + sp(T('Default Power Level', 'Start-Leistung'), 'hP', 'o') + sep + h4(T('SUMMER MODE', 'SOMMERBETRIEB')) + tg('Auto', 'hSum') + sp(T('OFF months: start', 'AUS-Monate: Start'), 'hA', 'c') + sp(T('OFF months: end', 'AUS-Monate: Ende'), 'hB', 'c') + note(T('In these months the thermostat does not start the heater by itself.', 'In diesen Monaten startet der Thermostat die Heizung nicht von selbst.')))
+    + pn(h4('AUTO STBY (' + T('DRIVING', 'FAHRT') + ')') + tg(T('STBY after 1 min driving', 'STBY nach 1 min Fahrt'), 'hAuto') + tg(T('Heater keeps running', 'Heizung läuft weiter'), 'hKeep') + note(T('Try it: press "Driving" next to the display. One minute takes 6 seconds here.', 'Ausprobieren: neben dem Display „Fahrt“ drücken. Eine Minute dauert hier 6 Sekunden.'))), 'fill'),
+  sSolar: () => page('sun', 'SOLAR SETTINGS', 'SOLAR-EINSTELLUNGEN', 'yel', pn(h4(T('SUPPORTED DEVICES', 'GERÄTE')) + ['Renogy DCC30S / DCC50S', 'Renogy Rover MPPT', 'Renogy Wanderer'].map(x => `<div class="c" style="padding:8px 0">› ${x}</div>`).join('') + note(T('The data comes over Bluetooth. There is nothing to set here.', 'Die Daten kommen über Bluetooth. Hier gibt es nichts einzustellen.')))
+    + pn(h4(T('CONNECTION', 'VERBINDUNG')) + kv('Status', T('Connected', 'Verbunden'), 'g') + kv(T('Packets', 'Pakete'), 18452 + S.t, 'g') + kv(T('Last update', 'Letzte Meldung'), S.t % 2 + 's')), 'fill'),
+  sLevel() {
+    const [p, r] = tilt(), run = S.calOpen;
+    return page('lvl', 'LEVEL SETTINGS', 'NIVEAU-EINSTELLUNGEN', 'cyn', pn(h4(T('VEHICLE SETTINGS', 'FAHRZEUG')) + `<div class="set"><span>${T('Vehicle type', 'Fahrzeugtyp')}</span>${B(S.c.van6 ? T('MOTORHOME (6)', 'WOHNMOBIL (6)') : 'VAN (4)', 'sw:van6', '', 'style="grid-column:2/-1"')}</div>` + sp(T('Wheelbase', 'Radstand'), 'vB') + sp(T('Track', 'Spurweite'), 'vT') + sp(T('Block height', 'Klotzhöhe'), 'vH') + sp(T('Tolerance', 'Toleranz'), 'vL') + note(T('The wheel blocks on the LEVEL screen are calculated from these values.', 'Aus diesen Werten werden die Klötze auf der Seite NIVEAU berechnet.')))
+      + pn(h4(T('CALIBRATION', 'KALIBRIERUNG')) + (S.fLvl ? `<div class="r">${T('No data from the level sensor', 'Keine Daten vom Neigungssensor')}</div>` : kv('Pitch', (p > 0 ? '+' : '') + p.toFixed(1) + '°', 'g') + kv('Roll', (r > 0 ? '+' : '') + r.toFixed(1) + '°', 'g')) + (run ? `<div class="row" style="margin-top:16px">${B('⤓ SET LEVEL', 'cal:1', 'lg')}${B('✕ RESET CAL', 'cal:0', 'lr')}</div>` + note(T('Only on truly flat ground: SET LEVEL makes the present position zero. In the camper you hold it for 3 s.', 'Nur auf wirklich ebenem Boden: SET LEVEL setzt die jetzige Lage auf null. Im Camper 3 s halten.')) : `<div class="s" style="margin:12px 0">${T('Enter the PIN. Demo PIN', 'PIN eingeben. Demo-PIN')}: ${S.pin}</div>${dots()}<div class="mini">${pad()}</div>`)), 'fill');
+  },
+  sDisp: () => page('gear', 'DISPLAY SETTINGS', 'DISPLAY-EINSTELLUNGEN', 'cyn', pn(h4(`${T('BRIGHTNESS', 'HELLIGKEIT')} ${S.c.bright}%`) + bar('bright', S.c.bright, T('Brightness', 'Helligkeit')) + `<div class="row">${B('ENGLISH', 'lang:en', lang === 'en' ? 'lc' : '')}${B('DEUTSCH', 'lang:de', lang === 'de' ? 'lc' : '')}</div>` + sp(T('Time zone', 'Zeitzone'), 'dU', 'c') + tg(T('Summer time: AUTO', 'Sommerzeit: AUTO'), 'dst') + kv(T('Screensaver', 'Bildschirmschoner'), '1 min') + sp(T('Charge wake', 'An beim Laden'), 'dC', 'g') + note(T('The display stays bright while more than this charging current flows.', 'Das Display bleibt hell, solange mehr als dieser Ladestrom fließt.')))
+    + pn(`<div class="row">${B('♪ TEST', 'beep', S.testB ? 'fy' : '')}${B(T('BUZZER ALWAYS', 'SUMMER IMMER'), 'sw:night', S.c.night ? '' : 'lc')}${B(T('SILENT AT NIGHT', 'NACHTS STUMM'), 'sw:night', S.c.night ? 'lc' : '')}</div>` + sp(T('Night from', 'Nacht von'), 'dF', 'c') + sp(T('Night to', 'Nacht bis'), 'dT', 'c') + sep + h4(T('ALERTS: beeps / repeat', 'ALARME: Töne / Wiederholung')) + [['w1', 'Clean water', 'Frischwasser'], ['w2', 'Waste water', 'Abwasser'], ['w4', 'BMS low', 'Batterie niedrig']].map(a => `<div class="set2">${sp(T(a[1], a[2]), a[0] + 'b')}${sp('', a[0] + 'r', 'c')}</div>`).join('') + sp(T('Level OK', 'Waagerecht'), 'w3b')), 'fill tight'),
+  mods() {
+    const m = (k, en, de, c) => B(down(k) ? `… ${S.down[k]} s` : `⟳ ${T(en, de)}`, 'restart:' + k, down(k) ? 'fy' : c, 'style="width:100%;margin-bottom:12px"');
+    return page('list', 'MODULES', 'MODULE', 'cyn', pn(h4(T('RESTART', 'NEUSTART')) + m('audio', 'RESTART AUDIO BRIDGE', 'AUDIO NEU STARTEN', 'lc') + m('disp', 'RESTART DISPLAY', 'DISPLAY NEU STARTEN', '') + m('hub', 'RESTART CONTROLLER', 'STEUERUNG NEU STARTEN', 'lr') + note(T('Music pauses for about 3 s, the sensors for about 5 s. Look at SETTINGS: the dots turn red meanwhile.', 'Musik pausiert etwa 3 s, die Sensoren etwa 5 s. In den EINSTELLUNGEN werden die Punkte solange rot.')) + sep + h4(T('CONTROLLER', 'STEUERUNG')) + kv('Status', down('hub') ? T('restarting', 'startet neu') : T('Connected', 'Verbunden'), down('hub') ? 'r' : 'g') + kv('Audio', down('audio') ? T('restarting', 'startet neu') : T('Connected', 'Verbunden'), down('audio') ? 'r' : 'g'))
+      + pn(h4('DIAG LOG') + `<div class="dlog">${S.log.slice(0, 11).map(l => `<div><b>${l.at}</b> ${T(l.en, l.de)}</div>`).join('') || `<div class="d">${T('Nothing yet.', 'Noch nichts.')}</div>`}</div>`), 'fill');
+  },
+  sAway() {
+    const L = (k, en, de) => pn(h4(T(en, de)) + `<div class="${S[k] ? 'g' : 's'}" style="margin-bottom:12px">${T('now', 'jetzt')}: ${ONOFF(S[k])}${S.parked.includes(k) ? T(' (nobody home)', ' (niemand da)') : ''}</div>` + B(T('FOLLOW PRESENCE: ', 'FOLGT ANWESENHEIT: ') + ONOFF(S.c['f' + k]), 'sw:f' + k, S.c['f' + k] ? 'lg' : '', 'style="width:100%"') + `<div class="lab" style="margin:18px 0 6px">${T('OFF when nobody is home for', 'AUS, wenn niemand da ist seit')}</div>` + sp('', 'o' + k) + `<div class="lab" style="margin:14px 0 6px">${T('ON again when someone is back for', 'Wieder EIN, wenn jemand da ist seit')}</div>` + sp('', 'b' + k)
+      + (k === 'boiler' ? B(S.c.shoreKeep ? T('ON SHORE 220 V: leave boiler alone', 'LANDSTROM: Boiler bleibt an') : T('ON SHORE 220 V: switch off too', 'LANDSTROM: auch ausschalten'), 'sw:shoreKeep', 'lc', 'style="width:100%;margin-top:14px"') : ''));
+    return page('van', 'AWAY LOADS (PRESENCE)', 'ABWESEND (ANWESENHEIT)', 'org', `<div class="pn w ${S.away ? 'o' : 'g'}">${S.away ? T('Nobody is home', 'Niemand ist da') + ` (${S.awayT} s)` : T('Someone is home', 'Jemand ist da')}<span class="d" style="font-size:14px"> · ${T('10 minutes take 8 seconds here', '10 Minuten dauern hier 8 Sekunden')}</span></div>` + L('boiler', 'BOILER', 'BOILER') + L('pump', 'WATER PUMP', 'WASSERPUMPE') + L('inv', 'INVERTER', 'WECHSELRICHTER'), 'three');
+  },
+  radar() {
+    const c = S.c, w = (i, a) => Math.sin(S.t * 1.7 + i * 2.1 + a) * 3, z = [36, 21, 14, 9, 6, 5, 4, 3, 2], st = [58, 66, 92, 44, 18, 9, 6, 5, 3], y = v => 190 - v * 1.8;
+    const bars = z.map((v, i) => { const m = clamp(S.away ? 5 + w(i, 0) : v + w(i, 0), 1, 100), s = clamp(S.away ? 4 + w(i, 1) : st[i] + w(i, 1), 1, 100), x = 10 + i * 62;
+      return `<g opacity="${i > Math.max(c.rM, c.rS) ? .35 : 1}"><rect x="${x}" y="${y(m)}" width="22" height="${m * 1.8}" fill="#4dd0ff"/><rect x="${x + 26}" y="${y(s)}" width="22" height="${s * 1.8}" fill="#ff8a4d"/><path d="M${x - 2} ${y(c.gm[i])}h26M${x + 24} ${y(c.gs[i])}h26" stroke="#ffcc4d" stroke-width="3"/><text x="${x + 24}" y="212" text-anchor="middle" fill="${i === c.gate ? '#ffcc4d' : '#8da0b8'}" font-size="15">${i}</text></g>`; }).join('');
+    const g = (l, k) => `<div class="set"><span>${l}</span>${B('−', `gt2:${k}:-5`, '', `aria-label="${l} −"`)}<b>${c[k][c.gate]}</b>${B('+', `gt2:${k}:5`, '', `aria-label="${l} +"`)}</div>`;
+    return page('van', 'RADAR (PRESENCE)', 'RADAR (ANWESENHEIT)', 'cyn', pn(`<div class="big1 ${S.away ? 's' : 'g'}" style="font-size:34px">${S.away ? T('NOBODY', 'NIEMAND') : T('STILL', 'RUHIG')}</div>` + kv(T('OUT pin (lights use this)', 'OUT-Pin (für das Licht)'), S.away ? T('nobody', 'niemand') : T('PRESENT', 'ANWESEND'), S.away ? 's' : 'g') + kv(T('Distance', 'Entfernung'), S.away ? '--' : '1.60 m') + `<svg viewBox="0 0 570 220" style="width:100%;height:auto;margin-top:18px" role="img" aria-label="${T('Strength per zone', 'Stärke je Zone')}">${bars}</svg>` + note(T('Cyan = movement, orange = still, yellow line = threshold. A bar above its line means someone is there. One zone = 0.75 m.', 'Blau = Bewegung, Orange = ruhig, gelbe Linie = Schwelle. Balken über der Linie = jemand ist da. Eine Zone = 0,75 m.')))
+      + pn(h4(T('RADAR SETTINGS', 'RADAR-EINSTELLUNGEN')) + sp(T('Range movement', 'Reichweite Bewegung'), 'rM') + sp(T('Range still', 'Reichweite ruhig'), 'rS') + sp(T('No-one time', 'Zeit bis „niemand“'), 'rN') + `<div class="gates">${z.map((_, i) => B(i, 'gate:' + i, i === c.gate ? 'fy' : '', `aria-label="${T('Zone', 'Zone')} ${i}"`)).join('')}</div>` + g(T('Threshold movement', 'Schwelle Bewegung'), 'gm') + g(T('Threshold still', 'Schwelle ruhig'), 'gs') + `<div class="row">${B('⟳ READ', 'rad:r', 'lc')}${B('✓ SAVE TO RADAR', 'rad:s', S.radDirty ? 'lr' : 'lg')}</div>`), 'fill');
+  },
+  prot() {
+    const p = power(), on = S.shore;
+    return page('warn', 'PROTECTION', 'BATTERIESCHUTZ', 'org', pn(h4(T('BATTERIES / BALANCE', 'BATTERIEN / BALANCE')) + kv(T('Current', 'Strom') + ' 1 / 2', `${(p.net * .51).toFixed(1)} / ${(p.net * .49).toFixed(1)} A`) + kv('SoC 1 / 2', `${Math.round(S.soc[0])} / ${Math.round(S.soc[1])} %`) + kv(T('Cell spread', 'Zellabstand'), '7 / 8 mV', 'g'))
+      + pn(h4(T('BUS-BARS / CUT-OFF', 'SAMMELSCHIENEN')) + kv('Bus ++', S.boxT.toFixed(1) + '°C', S.boxT >= S.c.p3 ? 'r' : 'g') + kv('Bus −−', (S.boxT - .5).toFixed(1) + '°C', 'g') + kv('Cut-off', S.boxCut ? T('TRIPPED', 'AUSGELÖST') : S.boxT >= S.c.p3 ? T('WARNED', 'WARNUNG') : T('ARMED', 'BEREIT'), S.boxCut ? 'r' : S.boxT >= S.c.p3 ? 'o' : 'g') + `<div class="row" style="margin:10px 0 0">${B('✓ ' + T('INVERTER ON', 'WR EIN'), 'inv:1', S.inv ? 'on' : '')}${B('✕ ' + T('OFF', 'AUS'), 'inv:0')}</div>`)
+      + pn(h4(T('AC / SHORE', 'LANDSTROM')) + kv('Mode', on ? T('SHORE 220 V', 'LANDSTROM') : T('BATTERY', 'BATTERIE'), 'c') + kv(T('Voltage', 'Spannung'), on ? '231 V' : '0 V') + kv(T('Current', 'Strom'), on ? '1.9 A' : '0.0 A') + kv(T('Power', 'Leistung'), on ? '438 W' : '0 W'))
+      + pn(h4(T('ALARM SETTINGS', 'ALARM-EINSTELLUNGEN')) + sp('Fan ON', 'p1') + sp('Fan OFF', 'p2') + sp('Bus WARN', 'p3') + sp('Bus CUT', 'p4') + sp('Confirm', 'p5') + sp('Imbalance', 'p6')), 'tight');
+  },
+  aud() {
+    const c = S.c, P2 = { FLAT: [0, 0, 0, 0, 0], ROCK: [5, 2, -1, 3, 5], POP: [2, 1, 2, 2, 3], JAZZ: [3, 1, 0, 2, 3], 'CLASS.': [2, 0, 0, 1, 3], METAL: [6, 0, -2, 4, 5], REGGAE: [5, 2, -1, 1, 2], DISCO: [6, 1, 0, 2, 4], 'BASS+': [8, 3, 0, 0, 0], VOICE: [-4, 0, 4, 3, 0] };
+    V.aud.P = P2;
+    return page('spk', 'DSP AUDIO', 'DSP AUDIO', 'cyn', pn(`<div class="eq">${['80 Hz', '250 Hz', '1 kHz', '4 kHz', '12 kHz'].map((f, i) => `<div><b class="${c['q' + i] ? 'c' : 's'}">${CF['q' + i][4](c['q' + i])}</b>${B('+', `eq:${i}:1`, '', `aria-label="${f} +"`)}${B('−', `eq:${i}:-1`, '', `aria-label="${f} −"`)}<small>${f}</small></div>`).join('')}</div><div class="pre">${Object.keys(P2).map(k => B(k, 'preset:' + k, c.preset === k ? 'lc' : '')).join('')}</div><div class="s">SUBWOOFER ${c.sub}%</div>${bar('sub', c.sub, 'Subwoofer')}<div class="row">${B('⏮', 'trk:-1', '', `aria-label="${T('Previous track', 'Titel zurück')}"`)}${B(S.play ? '❚❚' : '▶', 'play', 'lc', `aria-label="${T('Play or pause', 'Start oder Pause')}"`)}${B('⏭', 'trk:1', '', `aria-label="${T('Next track', 'Nächster Titel')}"`)}</div><div class="s" style="text-align:center">${S.play ? '♪ ' + T('Track', 'Titel') + ' ' + S.track : T('paused', 'Pause')}</div>`)
+      + pn(h4('BALANCE / FADER') + sp(T('Left – right', 'Links – rechts'), 'aB', 'g') + sp(T('Front – rear', 'Vorne – hinten'), 'aF', 'g') + sep + `<div class="row">${B(c.mono ? 'MONO' : 'STEREO', 'sw:mono', 'lc')}${B('PHASE ' + (c.phase ? '180°' : '0°'), 'sw:phase', '')}</div>` + sp('SUB X-OVER', 'aX') + sp('DELAY', 'aD') + sep + tg('NIGHT LIMIT', 'nOn') + sp(T('From', 'Von'), 'nF', 'c') + sp(T('To', 'Bis'), 'nT', 'c') + sp(T('Max. volume', 'Max. Lautstärke'), 'nM')), 'fill tight');
+  },
+  wake() {
+    const c = S.c;
+    return page('bell', 'WAKE-UP ALARM', 'WECKER', 'yel', pn(B(T('ALARM: ', 'WECKER: ') + ONOFF(c.kOn), 'sw:kOn', c.kOn ? 'on' : '', 'style="width:100%"') + `<div class="big1 ${c.kOn ? 'y' : 's'}" style="font-size:76px;text-align:center;margin:26px 0">${H2(c.kH).slice(0, 3)}${CF.kM[4](c.kM)}</div>` + sp(T('Hours', 'Stunden'), 'kH') + sp(T('Minutes', 'Minuten'), 'kM') + B('TEST', 'ring', 'lc', 'style="width:100%;margin-top:16px"'))
+      + pn(h4(T('DAYS (none = once)', 'TAGE (keiner = einmal)')) + `<div class="gates d7">${(lang === 'de' ? ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] : ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']).map((d, i) => B(d, 'day:' + i, c.days[i] ? 'on' : '', `aria-pressed="${!!c.days[i]}"`)).join('')}</div>` + B(c.kSir ? T('SIREN + BUZZER', 'SIRENE + SUMMER') : T('BUZZER ONLY', 'NUR SUMMER'), 'sw:kSir', 'lr', 'style="width:100%;margin:16px 0"') + sp(T('Ring time', 'Klingeldauer'), 'kR') + sp('Snooze', 'kS')), 'fill');
+  },
+  health() {
+    const cd = [720, 860, 980, 1080, 1130, 1160, 1120, 1050, 940], sc = [86, 91, 78, 88, 69, 84, 87], d = lang === 'de' ? ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] : ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'], col = v => v >= 85 ? 'g' : v >= 70 ? 'c' : v >= 50 ? 'o' : 'r';
+    const g = Math.log(S.hum / 100) + 17.62 * S.room / (243.12 + S.room), dew = 243.12 * g / (17.62 - g);
+    return page('moon', 'HEALTH', 'GESUNDHEIT', 'cyn', `<div class="pn tall">${h4(T('LAST NIGHT', 'LETZTE NACHT'))}<div class="row" style="grid-auto-columns:auto 1fr;align-items:center;gap:26px"><div class="big1 g" style="font-size:64px">87</div><div><div style="font-size:22px">${T('Very good air', 'Sehr gute Luft')}</div><div class="s" style="font-size:14px;margin-top:6px">${T('Too much CO2: open a hatch a little or leave CO2 VENT on AUTO.', 'Zu viel CO2: Luke etwas öffnen oder CO2 LÜFTUNG auf AUTO lassen.')}</div></div></div>
+      ${kv('CO2', T('avg 1004, max 1160 ppm', 'Mittel 1004, max. 1160 ppm'))}${kv(T('Temperature', 'Temperatur'), '17.1 / 18.0 / 18.8 °C')}${kv(T('Humidity', 'Feuchte'), '52 / 56 / 60 %')}${kv(T('Time inside', 'Zeit im Camper'), '9 h 00 min')}
+      <h4 style="margin:20px 0 10px">${T('LAST 7 NIGHTS', 'LETZTE 7 NÄCHTE')}</h4><div class="gates d7">${sc.map((v, i) => `<div style="text-align:center" class="${col(v)}">${d[i]}<br>${v}</div>`).join('')}</div>
+      <h4 style="margin:20px 0 10px">${T('CO2 PER HOUR (ppm)', 'CO2 PRO STUNDE (ppm)')}</h4><div class="co2">${cd.map(v => `<div><i style="height:${(v - 400) / 8}px;background:var(--${v >= 1000 ? 'org' : 'grn'})"></i><small>${v}</small></div>`).join('')}</div>${note(T('0–100 is our own scale to compare nights, not a medical value.', '0–100 ist unsere eigene Skala zum Vergleich, kein medizinischer Wert.'))}</div>`
+      + pn(h4(T('MOULD RISK', 'SCHIMMELRISIKO')) + `<div class="big1 g">${T('LOW', 'GERING')}</div>` + kv(T('Damp hours collected', 'Gesammelte feuchte Stunden'), '5 h') + kv(T('Now', 'Jetzt'), `${S.room.toFixed(1)} °C, ${Math.round(S.hum)} %, ${T('dew point', 'Taupunkt')} ${dew.toFixed(1)} °C`) + note(T('Damp air (70 % and more) adds up, dry air (below 60 %) takes it away again. Watch from 12 h, high from 24 h.', 'Feuchte Luft (ab 70 %) sammelt sich an, trockene (unter 60 %) baut es wieder ab. Achtung ab 12 h, hoch ab 24 h.')))
+      + pn(h4(T('HEAT / COLD WITH SOMEBODY INSIDE', 'HITZE / KÄLTE MIT JEMANDEM IM FAHRZEUG')) + tg(T('ALERT', 'ALARM'), 'hOn') + sp(T('Heat warning from', 'Hitzewarnung ab'), 'hW', 'o') + sp(T('Cold warning from', 'Kältewarnung ab'), 'hC', 'c') + sp(T('Night from', 'Nacht von'), 'hF') + sp(T('Night to', 'Nacht bis'), 'hT') + note(T('Nobody outside is told: never leave children or pets alone in the camper.', 'Draußen wird niemand benachrichtigt: Kinder und Tiere nie allein im Camper lassen.'))));
+  },
+  diag() { return diagScreen(); }
+});
+
+/* ── diagnostics: the rows of the central unit, fed by the simulation ── */
+const OK = 0, WARN = 1, FAIL = 2, NA = 3, dCol = s => ['g', 'y', 'r', 'd'][s];
+const tempSt = t => t > 70 ? FAIL : t > 55 ? WARN : OK;
+function hubRows() {
+  const p = power(), o = out(), oo = b => ONOFF(b), [pi, ro] = tilt(), L = S.fLvl ? FAIL : OK, n = S.lights, P = k => S.pulse && S.pulse.id === k, tb = S.boxT;
+  const G = t => [t], R = (t, v, s = OK) => [t, v, s];
+  return [G('SYSTEM'), R('Uptime', upt()), R('Last restart', T('power-on', 'Einschalten')), R('Brownouts', 0), R('Free heap', '182 kB'), R('Chip temp', (tb + 14).toFixed(1) + ' C', tempSt(tb - 8)), R('ESP-NOW rx', 18452 + S.t * 9), R('Errors', S.err.hub, S.err.hub ? WARN : OK), R('Outputs arm', oo(1)),
+    G('CHIPS / LINKS'), R('TCA 0x20', 'OK'), R('TCA 0x21', 'OK'), R('INA table', 'OK'), R('INA step', 'OK'), R('MPU 0x68', L ? T('FAIL', 'FEHLER') : 'OK', L), R('CAN', 'OK'), R('C3 BLE link', 'OK'), R('P4 heard', S.t % 3 + 's'), R('P4 STBY', oo(S.stby)),
+    G('POWER RAIL'), R('VLOAD', p.v.toFixed(2) + ' V'), R('I table', S.tabDir && !S.tabWarn || P('TABLE UP') || P('TABLE DN') ? '3420 mA' : '0 mA'), R('I step', P('STEP OUT') || P('STEP IN') ? '5100 mA' : '0 mA'), R('MQ-2 AOUT', (S.smoke ? 2310 : 412) + ' mV', S.smoke ? FAIL : OK),
+    G('INPUTS'), R('Ignition', oo(S.drive)), R('Table leg', oo(S.leg)), R('Safety J10', oo(1)),
+    G('BOX FAN'), R('Fan duty', S.boxFan + ' %'), R('Fan speed', S.boxFan ? S.boxFan * 24 + ' rpm' : 'n/a', S.boxFan ? OK : NA), R('Fan stalled', oo(0)), R('Box air', tb.toFixed(1) + ' C', tb >= 70 ? FAIL : tb >= 60 ? WARN : OK),
+    G('OUTPUTS'), R('K2 table up', oo(S.tabDir > 0 && !S.tabWarn || P('TABLE UP'))), R('K3 table dn', oo(S.tabDir < 0 && !S.tabWarn || P('TABLE DN'))), R('K6 klaxon', oo(o.klx)), R('M1 heater', oo(S.h.st || P('M1 HEATER'))), R('M2 boiler', oo(S.boiler || P('M2 BOILER'))), R('M3 charger', oo(S.shore || P('M3 CHARGER'))), R('M5 siren', oo(o.sir)), R('Fridge', oo(S.fridge || P('FRIDGE'))), R('K8 inverter', oo(S.inv)), R('Audio set', oo(S.audio)),
+    G('LIGHTS (P4)'), ...n.map((v, i) => R('CH' + (i + 1), (P('CH' + (i + 1)) ? 100 : v) + ' %', v || P('CH' + (i + 1)) ? OK : NA)),
+    G('TEMPERATURES'), R('DS18B20', 4), R('Board 1', tb.toFixed(1) + ' C', tempSt(tb)), R('Board 2', (tb - .5).toFixed(1) + ' C', tempSt(tb - .5)), R('Busbar 1', (tb - 2.2).toFixed(1) + ' C'), R('Bus warn', S.c.p3 + ' C'), R('Bus cut', S.c.p4 + ' C'), R('Box warn', '60 C'), R('Box cut', '70 C'),
+    G('POWER LOGIC'), R('Inverter', oo(S.inv)), R('Alarms', S.boxCut ? '0x60' : tb >= 60 ? '0x20' : '0x0', tb >= 60 ? WARN : OK), R('Charger', oo(S.shore)), R('Boiler', oo(S.boiler)),
+    G('SHORE 220V'), R('Shore', oo(S.shore)), R('Shore V', S.shore ? '231.0 V' : 'n/a', S.shore ? OK : NA), R('Shore W', S.shore ? '438 W' : 'n/a', S.shore ? OK : NA),
+    G('BATTERIES'), R('Bat 1 SoC', Math.round(S.soc[0]) + ' %'), R('Bat 2 SoC', Math.round(S.soc[1]) + ' %'), R('Total I', p.net.toFixed(2) + ' A'),
+    G('GUARD / AIR'), R('SGP41', 'OK'), R('SCD41 age', S.t % 5 + 's'), R('Presence', oo(!S.away)), R('Gas armed', oo(S.gasArm)), R('Gas alarm', oo(S.alarm), S.alarm ? FAIL : OK), R('CO2 ppm', Math.round(S.co2), S.co2 >= 1500 ? WARN : OK), R('VOC index', Math.round(S.voc), S.voc >= 300 ? WARN : OK), R('MQ-2 smoke', (S.smoke ? 71 : 3) + ' %', S.smoke ? FAIL : OK),
+    G('BAROMETER'), R('BMP180', 'OK'), R('hPa', S.storm ? '1002.4' : '1013.2'), R('3h change', S.storm ? '-4.6' : '-0.6', S.storm ? WARN : OK),
+    G('LEVEL'), R('MPU-6050', L ? T('FAIL', 'FEHLER') : 'OK', L), R('Pitch', L ? 'n/a' : pi.toFixed(2) + ' deg', L ? NA : OK), R('Roll', L ? 'n/a' : ro.toFixed(2) + ' deg', L ? NA : OK), R('Driving', L ? 'n/a' : oo(S.drive), L ? NA : OK),
+    G('RADAR LD2410'), R('UART link', oo(1)), R('OUT pin', oo(!S.away)), R('Detect cm', S.away ? 0 : 160), R('No-one time', S.c.rN + 's'),
+    G('TABLE'), R('Leg open', oo(S.leg)), R('Position', S.table + ' %'), R('Jams', 0), R('Pinches', 0)];
+}
+const NODES = [['hub', 'HUB (brain/power)', 'HUB (brain/power)'], ['ff', 'FAN front', 'LÜFTER vorne'], ['fr', 'FAN rear', 'LÜFTER hinten'], ['media', 'MEDIA', 'MEDIA'], ['water', 'WATER', 'WASSER'], ['li', 'LIGHTS', 'LICHT'], ['wc', 'WC', 'WC']];
+function nodeRows(k) {
+  const o = b => ONOFF(b), R = (t, v, s = OK) => [t, v, s];
+  if (k === 'hub') return hubRows();
+  if (k === 'ff' || k === 'fr') { const f = S.f[k === 'ff' ? 0 : 1]; return [R(T('Motor', 'Motor'), o(f.sp)), R(T('Speed', 'Stufe'), f.sp + ' %'), R(T('Direction', 'Richtung'), ['off', 'standby', 'IN', 'OUT'][f.dir]), R(T('Lid', 'Luke'), Math.round(f.lid) + ' %')]; }
+  if (k === 'media') return [R('Audio', o(S.audio)), R(T('Volume', 'Lautstärke'), S.vol + ' %'), R(T('Muted', 'Stumm'), o(S.mute))];
+  if (k === 'water') return [R(T('Fresh water', 'Frischwasser'), S.fw.toFixed(1) + ' L', S.fw < 10 ? WARN : OK), R(T('Waste water', 'Abwasser'), S.ww.toFixed(1) + ' L', S.ww > 51 ? WARN : OK), R(T('Temperature', 'Temperatur'), S.tw.toFixed(1) + ' C', S.tw <= 3 ? WARN : OK), R(T('Pump', 'Pumpe'), o(S.pump)), R(T('Drain fresh', 'Ablass Frisch'), o(S.drainF)), R(T('Drain waste', 'Ablass Abwasser'), o(S.drainW))];
+  if (k === 'li') return S.lights.map((v, i) => R('CH' + (i + 1), v + ' %'));
+  return [R(T('Fan level', 'Lüfterstufe'), wcLvl() + ' / 2'), R(T('Mode', 'Modus'), S.wc.toUpperCase())];
+}
+const OUTS = ['TABLE UP', 'TABLE DN', 'STEP OUT', 'STEP IN', 'KLAXON', 'SPARE REL', 'M1 HEATER', 'M2 BOILER', 'M3 CHARGER', 'M4 VENT', 'M5 SIREN', 'LIGHT 1', 'LIGHT 2', 'LIGHT 3', 'DOOR LIGHT', 'FRIDGE', 'BOX FAN', 'CH1', 'CH2', 'CH3', 'CH4', 'CH5', 'CH6', 'INV CUT', 'BUZZER'];
+const offline = k => (k === 'water' && S.fWater && S.fWaterT >= 6) || (k !== 'media' && down('hub')) || (k === 'media' && down('audio'));
+function nodeState(k) { return offline(k) ? NA : Math.max(...nodeRows(k).filter(r => r.length > 1).map(r => r[2] === NA ? 0 : r[2])); }
+function pages() {                    // 3 columns x 15 rows; a group title never sits in the last row
+  const s = []; for (const r of nodeRows(S.dSel)) { if (r.length === 1 && s.length % 15 === 14) s.push(null); s.push(r); }
+  return s;
+}
+function diagScreen() {
+  const k = S.dSel, hub = k === 'hub', all = pages(), n = Math.max(1, Math.ceil(all.length / 45)), pg = Math.min(S.dPg, n - 1), off = offline(k), age = off ? 90 + S.fWaterT : S.t % 5, nd = NODES.find(x => x[0] === k);
+  const row = r => !r ? '<div></div>' : r.length === 1 ? `<div class="c">${r[0]}</div>` : `<div><i class="${off ? 'd' : dCol(r[2])}">●</i><span>${r[0]}</span><b class="${off || r[2] === NA ? 'd' : r[2] ? dCol(r[2]) : ''}">${off ? '--' : S.dTest ? '…' : r[1]}</b></div>`;
+  const svc = !S.dSvc ? '' : !S.dOpen ? `<div class="svc"><div><div class="y" style="font-size:20px">PIN</div>${dots()}<div class="s">${T('The security PIN unlocks the service test. Demo PIN', 'Die Sicherheits-PIN entsperrt den Servicetest. Demo-PIN')}: ${S.pin}</div></div><div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map(x => B(x, 'pin:' + x)).join('')}${B('C', 'pin:x')}</div></div>`
+    : `<div class="${S.dArm ? 'o' : 's'}" role="status" style="min-height:22px">${!hub ? T('No service outputs for this module yet.', 'Für dieses Modul noch kein Servicetest.') : S.dArm ? S.dArm.id + T(': tap again within 3 s - the motor WILL move!', ': innerhalb 3 s erneut tippen - Motor bewegt sich!') : S.pulse ? S.pulse.id + T(': ON', ': EIN') : T('Tap = output ON for 2 s. Motors: tap twice.', 'Tippen = Ausgang 2 s EIN. Motoren: zweimal tippen.')}</div>${hub ? `<div class="outs">${OUTS.map((x, i) => B(x, 'pulse:' + x, S.pulse && S.pulse.id === x ? 'on' : i < 4 ? 'lr' : 'lg')).join('')}</div>` : ''}`;
+  return head('scope', T('SYSTEM / DIAGNOSTICS', 'SYSTEM / DIAGNOSE'), 'grn') + `<div class="diag"><div class="pn">${h4(T('MODULES', 'MODULE'))}${NODES.map(x => { const st = nodeState(x[0]), o = offline(x[0]); return `<button type="button" class="nd ${dCol(st)} ${x[0] === k ? 'sel' : ''}" data-a="node:${x[0]}" aria-pressed="${x[0] === k}">${T(x[1], x[2])}<small>${o ? 'OFFLINE' : [T('OK', 'OK'), T('WARNING', 'WARNUNG'), T('ERROR', 'FEHLER')][st]} &nbsp; ${o ? 90 + S.fWaterT : S.t % 5}s</small></button>`; }).join('')}</div>
+    <div class="pn"><div class="dh"><div><div style="font-size:20px">${T(nd[1], nd[2])}</div><small class="s">uptime ${upt()} &nbsp; ${T('last report', 'letzte Meldung')} ${age}s &nbsp; ${T('errors', 'Fehler')} ${S.err[k] || 0}</small></div>${n > 1 ? `<div class="pg">${B('◀', 'dpg:-1', 'lc', `aria-label="${T('Previous page', 'Seite zurück')}" ${pg ? '' : 'disabled'}`)}<span>${pg + 1} / ${n}</span>${B('▶', 'dpg:1', 'lc', `aria-label="${T('Next page', 'Nächste Seite')}" ${pg < n - 1 ? '' : 'disabled'}`)}</div>` : ''}</div>
+    <div class="rows">${all.slice(pg * 45, pg * 45 + 45).map(row).join('')}</div>
+    <div class="row" style="margin:12px 0">${B(S.dTest ? '… ' + S.dTest + ' s' : '⟳ SELF TEST', 'dtest', 'lc', off ? 'disabled' : '')}${B('✕ CLEAR ERRORS', 'dclr')}${B('⚙ SERVICE TEST', 'dsvc', S.dSvc ? 'fy' : 'lr')}</div>${svc}</div></div>`;
+}
+Object.assign(A, {
+  n(k, d) { const c = CF[k]; let v = +(S.c[k] + d * c[3]).toFixed(2); if (c[5]) v = v > c[2] ? c[1] : v < c[1] ? c[2] : v; S.c[k] = clamp(v, c[1], c[2]); S.saved = true; if (/^r[MSN]$/.test(k)) S.radDirty = true; if (k === 'p4' || k === 'p3') S.c.p3 = Math.min(S.c.p3, S.c.p4 - 5);
+    if (k === 'hP' && !S.h.st) S.h.lvl = S.c.hP; },
+  sw(k) { S.c[k] = S.c[k] ? 0 : 1; S.saved = true; },
+  back() { if (S.saved && S.scr !== 'prot') toast('✓ Saved', '✓ Gespeichert'); S.saved = false; S.scr = S.hist.pop() || 'home'; S.modal = null; S.buf = ''; S.bad = false; S.pinMode = ''; S.dSvc = S.dOpen = S.calOpen = false; S.dArm = null; },
+  lang(l) { setLang(l); }, beep() { S.testB = 2; },
+  restart(k) { if (down(k)) return; S.down[k] = { audio: 3, disp: 3, hub: 5 }[k]; if (k === 'disp') S.hist = []; log(...{ audio: ['Audio bridge restarts, music pauses.', 'Audio startet neu, die Musik pausiert.'], disp: ['The display restarts. The central unit keeps working.', 'Das Display startet neu. Die Zentrale arbeitet weiter.'], hub: ['Controller restarts, the sensors are gone for about 5 s.', 'Die Steuerung startet neu, die Sensoren fehlen etwa 5 s.'] }[k]); },
+  gate(i) { S.c.gate = +i; }, gt2(k, d) { S.c[k][S.c.gate] = clamp(S.c[k][S.c.gate] + +d, 0, 100); S.radDirty = true; }, rad(m) { S.radDirty = false; toast('done - OK', 'done - OK'); },
+  inv(v) { if (S.inv !== !!+v) load('inv', !!+v); },
+  eq(i, d) { A.n('q' + i, +d); S.c.preset = 'CUSTOM'; }, preset(k) { V.aud.P[k].forEach((v, i) => { S.c['q' + i] = v; }); S.c.preset = k; }, play() { S.play = !S.play; }, trk(d) { S.track = Math.max(1, S.track + +d); S.play = true; },
+  day(i) { S.c.days[i] = S.c.days[i] ? 0 : 1; S.saved = true; }, ring() { S.ring = S.c.kR; S.modal = { t: 'ring' }; }, rstop() { S.ring = 0; S.modal = null; }, snooze() { S.ring = 0; S.modal = null; S.snz = S.c.kS; log('Snooze: rings again (minutes = seconds here).', 'Schlummern: klingelt wieder (Minuten = Sekunden hier).'); },
+  clk() { S.modal = { t: 'clk', h: hour(), m: Math.floor(S.clock / 60) % 60 }; }, clkn(k, d) { const m = S.modal, z = k === 'h' ? 24 : 60; m[k] = (m[k] + +d + z) % z; }, clkset() { S.clock = (S.modal.h * 60 + S.modal.m) * 60; S.night = false; S.modal = null; },
+  cal(v) { if (S.fLvl) return toast('No data from the level sensor', 'Keine Daten vom Neigungssensor'); const r = rawTilt(); S.off = +v ? r : [0, 0]; S.calOpen = false; toast(+v ? '✓ CALIBRATED!' : 'Calibration deleted', +v ? '✓ KALIBRIERT!' : 'Kalibrierung gelöscht'); },
+  node(k) { S.dSel = k; S.dPg = 0; S.dArm = null; }, dpg(d) { S.dPg = Math.max(0, S.dPg + +d); }, dtest() { S.dTest = 3; }, dclr() { S.err[S.dSel] = 0; toast('Errors cleared', 'Fehler gelöscht'); },
+  dsvc() { S.dSvc = !S.dSvc; S.buf = ''; S.bad = false; S.dArm = null; },
+  pulse(id) { if (OUTS.indexOf(id) < 4 && !(S.dArm && S.dArm.id === id)) { S.dArm = { id, t: 3 }; return; }
+    S.dArm = null; S.pulse = { id, t: 2 }; if (id === 'KLAXON') S.testK = 2; if (id === 'M5 SIREN') S.testS = 2; if (id === 'BUZZER') S.testB = 2;
+    log(`Service test: ${id} on for ${OUTS.indexOf(id) < 4 ? 'half a second' : '2 s'}.`, `Servicetest: ${id} ${OUTS.indexOf(id) < 4 ? 'eine halbe Sekunde' : '2 s'} ein.`); }
+});
+/* what the settings and faults change every second */
+function tickSetup() {
+  const c = S.c, h = hour();
+  for (const k in S.down) if (S.down[k] > 0) S.down[k]--;
+  if (S.dTest && !--S.dTest) { const e = nodeState(S.dSel); log(`Self test ${NODES.find(n => n[0] === S.dSel)[1]}: ${['OK', 'warning', 'ERROR'][e] || 'offline'}.`, `Selbsttest ${NODES.find(n => n[0] === S.dSel)[2]}: ${['OK', 'Warnung', 'FEHLER'][e] || 'offline'}.`); }
+  if (S.dArm && --S.dArm.t <= 0) S.dArm = null; if (S.pulse && --S.pulse.t < 0) S.pulse = null; if (S.testB) S.testB--;
+  S.fWaterT = S.fWater ? S.fWaterT + 1 : 0; if (S.fWaterT === 6) { S.err.water++; log('WATER has not reported for 90 s: OFFLINE.', 'WASSER meldet sich seit 90 s nicht: OFFLINE.'); }
+  // power box temperature: fan from 40, warning 60, cut 70
+  const b0 = S.boxT, tgt = S.fHot ? (S.boxCut ? 57 : 78) : 28.4 + (S.inv ? 3 : 0); S.boxT += clamp((tgt - S.boxT) * .12, -2.5, 2.5);
+  S.boxFan = S.boxT >= 55 ? 100 : S.boxT >= 40 || (S.boxFan && S.boxT > 35) ? 30 : 0;
+  if (b0 < 60 && S.boxT >= 60) { S.err.hub++; log('Power box 60 °C: warning, its fan runs at 100 %.', 'Stromkasten 60 °C: Warnung, sein Lüfter läuft mit 100 %.'); }
+  if (!S.boxCut && S.boxT >= 70) { S.boxCut = true; S.inv = S.boiler = S.shore = false; S.parked = S.parked.filter(k => k === 'pump'); log('Power box 70 °C: inverter, boiler and charger off.', 'Stromkasten 70 °C: Wechselrichter, Boiler und Lader aus.'); }
+  if (S.boxCut && S.boxT < 58) { S.boxCut = false; S.fHot = false; log('Power box is cooler: loads released. The inverter stays off until switched on by hand.', 'Stromkasten ist kühler: Verbraucher frei. Der Wechselrichter bleibt aus, bis man ihn einschaltet.'); }
+  // auto climate
+  const wT = c.cTon && S.room >= c.cT, wH = c.cHon && S.hum >= c.cH;
+  if (S.owner === 'clim') { if (S.rain || S.stby || !((c.cTon && S.room > c.cT - 1) || (c.cHon && S.hum > c.cH - 5))) { S.owner = null; fansOff(); log('AUTO CLIMATE: fans off, lids closed.', 'AUTO CLIMATE: Lüfter aus, Luken zu.'); } }
+  else if (!wT && !wH) S.climBlock = false;
+  else if (!S.owner && !S.climBlock && !S.rain && !S.stby && !S.f[0].sp && !S.f[1].sp) { S.owner = 'clim'; bothFans(2, c.fF, 3, c.fR, 100); log(`AUTO CLIMATE: ${wT ? 'temperature' : 'humidity'} above the limit, fans start.`, `AUTO CLIMATE: ${wT ? 'Temperatur' : 'Feuchte'} über dem Grenzwert, Lüfter starten.`); }
+  // driving -> STBY once per drive
+  S.driveT = S.drive ? S.driveT + 1 : 0;
+  if (S.driveT === 6 && c.hAuto && !S.stby) { const run = S.h.st >= 1 && S.h.st <= 3; stbyOn(c.hKeep && run); log('Driving for 1 min: STBY switched on by itself.', 'Seit 1 min Fahrt: STBY hat sich selbst eingeschaltet.'); }
+  // battery alarm, once until it recovers
+  const low = (c.bS && Math.min(...S.soc) <= c.bS) || (c.bV && power().v <= c.bV); if (low && !S.batLow) { S.testB = 2; log('Battery alarm: the set value is reached.', 'Batteriealarm: Der eingestellte Wert ist erreicht.'); } S.batLow = low;
+  // wake-up alarm
+  if (c.kOn && h === c.kH && Math.floor(S.clock / 60) % 60 === c.kM && S.clock % 60 === 0) A.ring();
+  if (S.snz && !--S.snz) A.ring(); if (S.ring && !--S.ring && S.modal && S.modal.t === 'ring') S.modal = null;
+}
+const rawTilt = () => S.slope ? [-2.1, 1.4] : [.1, -.1], tilt = () => rawTilt().map((v, i) => v - S.off[i]);
+
+S = fresh();
+try { const q = new URLSearchParams(location.search).get('scr'); if (q && Object.hasOwn(V, q)) S.scr = q; } catch (e) {}
 
 /* ── render: patch only what changed, so focus and transitions survive ── */
 function morph(a, b) {
@@ -460,16 +690,20 @@ function morph(a, b) {
 }
 const put = (el, html) => { if (el._h === html) return; el._h = html; const t = document.createElement('template'); t.innerHTML = html; morph(el, t.content); };
 let shown = '', opener = null;
+function setLang(l) { lang = l; try { localStorage.setItem('ch-lang', l); } catch (x) {} }
 function render() {
   document.documentElement.lang = lang;
   if (S.toast && Date.now() > S.toast.till) S.toast = null;
-  const key = S.scr + S.shot, had = !!stage.querySelector('.dlg');
+  const key = S.scr, had = !!stage.querySelector('.dlg');
   if (key !== shown) { stage.textContent = ''; stage._h = null; shown = key; }
   if (S.modal && !had) opener = document.activeElement && document.activeElement.dataset.a;
+  stage.style.filter = S.c.bright < 80 ? `brightness(${.35 + S.c.bright / 123})` : '';
+  if (down('disp')) { put(stage, `<div class="boot">CamperHub<small>${T('starting…', 'startet…')}</small></div>`); shown = 'boot'; } else
   put(stage, `<div class="scr" ${S.modal ? 'inert' : ''}>${V[S.scr]()}</div><div>${modal()}</div><div role="status">${S.toast ? `<div class="toast">${T(S.toast.en, S.toast.de)}</div>` : ''}</div>`);
   if (S.modal && !had) { const f = stage.querySelector('.dlg button,.dlg [tabindex]'); if (f) f.focus({ preventScroll: true }); }
   if (!S.modal && had && opener) { const f = stage.querySelector(`[data-a="${opener}"]`); if (f) f.focus({ preventScroll: true }); }
   $('intro').textContent = T('Try the touch display. Everything is simulated, and long waits are shortened to seconds.', 'Probiere das Touch-Display aus. Alles ist simuliert, lange Wartezeiten sind auf Sekunden verkürzt.');
+  $('site').textContent = T('Camper calculators', 'Camper-Rechner'); $('site').href = 'https://campercalculator.com/' + (lang === 'de' ? 'de/' : '');
   $('manual').textContent = T('Manual', 'Handbuch'); $('manual').href = 'https://beepercussion1-create.github.io/chub-manual/#' + lang + '-basics';
   $('reset').textContent = T('Start over', 'Neu starten'); $('snd').textContent = T('Sound: ', 'Ton: ') + (sound ? T('on', 'ein') : T('off', 'aus')); $('snd').setAttribute('aria-pressed', sound);
   document.querySelectorAll('.lang button').forEach(b => b.setAttribute('aria-pressed', b.dataset.lang === lang));
@@ -496,11 +730,11 @@ $('snd').onclick = () => {
 };
 setInterval(() => {
   if (!ac) return; const o = out(), t = Date.now(); let f = 0;
-  if (sound && !document.hidden) { if (o.sir) f = t % 600 < 300 ? 960 : 720; else if (o.klx) f = t % 800 < 450 ? 400 : 0; else if (S.alarm) f = t % 1000 < 200 ? 1800 : 0; else if (S.sec === 3) f = t % 1500 < 120 ? 1800 : 0; }
+  if (sound && !document.hidden) { if (o.sir) f = t % 600 < 300 ? 960 : 720; else if (o.klx) f = t % 800 < 450 ? 400 : 0; else if (S.alarm || S.testB || S.ring) f = t % 1000 < 200 ? 1800 : 0; else if (S.sec === 3) f = t % 1500 < 120 ? 1800 : 0; }
   if (f) osc.frequency.value = f; amp.gain.setTargetAtTime(f ? .04 : 0, ac.currentTime, .01);
 }, 50);
 
-document.querySelector('.lang').addEventListener('click', e => { const l = e.target.dataset.lang; if (!l) return; lang = l; try { localStorage.setItem('ch-lang', l); } catch (x) {} render(); });
+document.querySelector('.lang').addEventListener('click', e => { const l = e.target.dataset.lang; if (!l) return; setLang(l); render(); });
 $('reset').onclick = () => { S = fresh(); shown = ''; render(); };
 new ResizeObserver(fit).observe(bezel.parentElement);
 fit(); render();
