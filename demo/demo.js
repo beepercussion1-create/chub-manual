@@ -67,6 +67,12 @@ function fan(i, o) {
 }
 function bothFans(d0, s0, d1, s1, lid) { fan(0, { dir: d0, sp: s0, lidT: lid }); fan(1, { dir: d1, sp: s1, lidT: lid }); }
 const fansOff = () => bothFans(0, 0, 0, 0, 0);
+// rain sensor in the fan itself: lid closed, fan off, no opening until it is dry (only the gas purge is stronger)
+function rainStop() {
+  if (!S.rain || S.owner === 'purge' || !S.f.some(f => f.sp || f.dir || f.lidT)) return;
+  S.owner = null; fansOff(); log('Rain sensor: roof lids close, fans stop.', 'Regensensor: Dachluken schließen, Lüfter stoppen.');
+}
+const wet = on => { if (!on || !S.rain) return false; toast('Rain: the lid stays closed', 'Regen: Die Luke bleibt zu'); return true; };
 function userFan() { if (S.owner === 'co2') S.co2Block = true; if (S.owner === 'clim') S.climBlock = true; if (S.owner !== 'purge') S.owner = null; }
 function heatOn() { if (S.h.st === 0 || S.h.st >= 4) { S.h.st = 1; S.h.t = 0; log('Heater: 12 V on, then ignition.', 'Heizung: 12 V ein, dann Zündung.'); } }
 function heatOff() { if (S.h.st >= 1 && S.h.st <= 3) { S.h.st = 4; S.h.t = 0; log('Heater STOP: it cools down first, then the 12 V is cut (2 min in reality).', 'Heizung STOPP: erst abkühlen, dann 12 V trennen (real 2 min).'); } }
@@ -111,6 +117,7 @@ function tick() {
     }
   }
   // fans
+  rainStop();
   S.f.forEach(f => { f.lid += clamp(f.lidT - f.lid, -34, 34); if (f.lid === 0 && f.lidT === 0 && f.dir >= 2) { f.dir = 1; f.sp = 0; } });
 
   // water, frost, low water
@@ -285,11 +292,11 @@ const V = {
     const F = i => { const f = S.f[i], nm = i ? T('REAR', 'HINTEN') : T('FRONT', 'VORNE'), k = i ? 'org' : 'cyn', C = 2 * Math.PI * 124, d = ['OFF', 'STANDBY', 'IN', 'OUT'][f.dir], bb = (t, a, c) => B(t, `f:${i}:${a}`, c);
       return `<div class="pn fan" style="--k:var(--${k})"><div class="hdl"><span class="${i ? 'o' : 'c'}">${nm}</span><span class="${f.sp ? '' : 's'}">${d}${f.sp ? ' - ' + f.sp + '%' : ''}</span></div>
       <div class="dial"><svg viewBox="0 0 270 270" aria-hidden="true"><circle cx="135" cy="135" r="124"/><circle cx="135" cy="135" r="124" style="stroke-dasharray:${C};stroke-dashoffset:${C * (1 - f.sp / 100)};opacity:${f.sp ? 1 : 0}"/></svg><div>${f.sp ? f.sp + '%' : '--'}<small>${d}</small></div></div>
-      <div class="fb">${bb('↓ IN', 'in', f.dir === 2 ? 'lc' : '')}${bb('↑ OUT', 'out', f.dir === 3 ? 'lc' : '')}${bb('RAIN', 'rain', f.rain ? 'lc' : f.dir ? '' : 'dim')}${bb('PWR', 'pwr', f.dir ? 'lg' : '')}${bb('▲ LID', 'lup')}${bb('▼ LID', 'ldn')}${bb('⟳ AUTO', 'auto', f.auto ? 'lg' : '')}${bb('■ STOP', 'stop')}</div>
+      <div class="fb">${bb('↓ IN', 'in', f.dir === 2 ? 'lc' : '')}${bb('↑ OUT', 'out', f.dir === 3 ? 'lc' : '')}${bb('RAIN', 'rain', f.rain || S.rain ? 'lc' : f.dir ? '' : 'dim')}${bb('PWR', 'pwr', f.dir ? 'lg' : '')}${bb('▲ LID', 'lup')}${bb('▼ LID', 'ldn')}${bb('⟳ AUTO', 'auto', f.auto ? 'lg' : '')}${bb('■ STOP', 'stop')}</div>
       <div class="sps">${[...Array(10)].map((_, n) => bb((n + 1) * 10, 's' + (n + 1) * 10, f.sp === (n + 1) * 10 || (!f.sp && f.set === (n + 1) * 10) ? 'lc' : '')).join('')}</div>
       <div><div class="s">${T('LID', 'LUKE')}: ${f.lid === f.lidT ? (f.lid === 0 ? T('closed', 'zu') : T('open', 'offen')) : f.lidT > f.lid ? T('opening…', 'öffnet…') : T('closing…', 'schließt…')} ${Math.round(f.lid)}%</div><div class="prog"><i style="width:${f.lid}%"></i></div></div></div>`; };
     return head('fan', T('FANS', 'LÜFTER'), 'cyn') + `<div class="body">${F(0)}${F(1)}<div class="pn w"><div class="row" style="margin:0">${B('⇄ ' + T('BOTH: VENTILATE', 'BEIDE: LÜFTEN'), 'fv', 'lg')}${B('✕ ' + T('BOTH: OFF', 'BEIDE: AUS'), 'fo', 'lr')}</div>
-      <p>${S.owner === 'purge' ? T('The gas purge controls the fans.', 'Die Gas-Spülung steuert die Lüfter.') : S.owner === 'co2' ? T('CO2 ventilation controls the fans.', 'Die CO2-Lüftung steuert die Lüfter.') : S.rain ? T('Rain: the automatic ventilation is paused.', 'Regen: die automatische Lüftung pausiert.') : T('You control the fans by hand.', 'Du steuerst die Lüfter von Hand.')}</p></div></div>`;
+      <p>${S.owner === 'purge' ? T('The gas purge controls the fans.', 'Die Gas-Spülung steuert die Lüfter.') : S.owner === 'co2' ? T('CO2 ventilation controls the fans.', 'Die CO2-Lüftung steuert die Lüfter.') : S.rain ? T('Rain: lids closed, fans off. They can be opened again when it is dry.', 'Regen: Luken zu, Lüfter aus. Öffnen geht erst wieder, wenn es trocken ist.') : T('You control the fans by hand.', 'Du steuerst die Lüfter von Hand.')}</p></div></div>`;
   },
   bat() {
     const p = power(), sg = v => (v > 0 ? '+' : '') + v, c = p.net > 0 ? 'g' : 'o', b = (l, v, k) => `<div>${l}<b class="${k}">${v}</b></div>`;
@@ -377,7 +384,7 @@ const A = {
   f(i, a) {
     const f = S.f[i], on = /^(in|out|lup)$/.test(a) || (a === 'pwr' && !f.dir);
     if (S.owner === 'purge') return toast('Gas purge is running', 'Gas-Spülung läuft');
-    if (gate(on)) return; userFan();
+    if (gate(on) || wet(on)) return; userFan();
     if (a === 'in' || a === 'out') fan(i, { dir: a === 'in' ? 2 : 3, sp: f.set || 40 });
     else if (a[0] === 's' && a !== 'stop') { f.set = +a.slice(1); if (f.dir >= 2) f.sp = f.set; }
     else if (a === 'stop') fan(i, { dir: f.dir ? 1 : 0 });
@@ -385,7 +392,7 @@ const A = {
     else if (a === 'lup' || a === 'ldn') { const t = a === 'lup' ? 100 : 0; f.lidT = f.lid !== f.lidT ? f.lid : t; }
     else if (a === 'rain') { if (f.dir) f.rain = !f.rain; } else if (a === 'auto') f.auto = !f.auto;
   },
-  fv() { if (S.owner === 'purge' || gate(true)) return; userFan(); bothFans(2, 50, 3, 50, 100); }, fo() { if (S.owner === 'purge') return; userFan(); fansOff(); },
+  fv() { if (S.owner === 'purge' || gate(true) || wet(true)) return; userFan(); bothFans(2, 50, 3, 50, 100); }, fo() { if (S.owner === 'purge') return; userFan(); fansOff(); },
   load(k) { if (k === 'fridge' && gate(true)) return; load(k, !S[k]); if (k === 'shore') S.chgAuto = false; }, chga() { S.chgAuto = !S.chgAuto; },
   wc() { if (gate(true)) return; S.wc = S.wc === 'auto' ? 'on1' : S.wc === 'off' ? 'auto' : 'off'; }, wcm(m) { if (!gate(m !== 'off')) S.wc = m; },
   drain(k) { if (gate(!S['drain' + k])) return; if (S.frostOpen && !S.frostDone) return toast('Frost protection controls the valves', 'Der Frostschutz steuert die Ventile'); S['drain' + k] = !S['drain' + k]; },
@@ -410,7 +417,7 @@ const A = {
     if (S.sec) { S.sec = 0; log('PIN correct: alarm system disarmed.', 'PIN richtig: Alarmanlage unscharf.'); }
   }
 };
-function setFans(sp) { if (S.owner === 'purge') return toast('Gas purge is running', 'Gas-Spülung läuft'); if (gate(sp)) return; userFan(); if (sp) { S.f.forEach(f => f.set = sp); bothFans(2, sp, 3, sp, 100); } else fansOff(); }
+function setFans(sp) { if (S.owner === 'purge') return toast('Gas purge is running', 'Gas-Spülung läuft'); if (gate(sp) || wet(sp)) return; userFan(); if (sp) { S.f.forEach(f => f.set = sp); bothFans(2, sp, 3, sp, 100); } else fansOff(); }
 const volMax = () => { const c = S.c, h = hour(); return c.nOn && (c.nF <= c.nT ? h >= c.nF && h < c.nT : h >= c.nF || h < c.nT) ? c.nM : 100; };
 const SL = {      // sliders: get / set 0..100, arrow-key step
   vol: { g: () => S.vol, s: v => { S.vol = Math.min(Math.round(v), volMax()); S.mute = false; }, d: 5 },
@@ -456,7 +463,7 @@ const SC = [
   ['gas', 'Gas in the air', 'Gas in der Luft', on => on && log(S.gasArm ? 'The gas sensor sees a rising value.' : 'GAS GUARD is off, so there will be no alarm.', S.gasArm ? 'Der Gassensor meldet steigende Werte.' : 'GAS-WÄCHTER ist aus, es gibt keinen Alarm.')],
   ['smoke', 'Smoke / hydrogen', 'Rauch / Wasserstoff', on => log(on ? 'Smoke or H2 at the battery: siren, day and night.' : 'Smoke gone: siren off.', on ? 'Rauch oder H2 an der Batterie: Sirene, Tag und Nacht.' : 'Rauch weg: Sirene aus.')],
   ['away', 'Nobody home', 'Niemand da', on => log(on ? 'The radar sees nobody.' : 'The radar sees a person.', on ? 'Das Radar sieht niemanden.' : 'Das Radar sieht eine Person.')],
-  ['rain', 'Rain', 'Regen', on => log(on ? 'Rain: automatic CO2 ventilation is blocked, the gas purge is not.' : 'Rain has stopped.', on ? 'Regen: automatische CO2-Lüftung gesperrt, Gas-Spülung nicht.' : 'Der Regen hat aufgehört.')],
+  ['rain', 'Rain', 'Regen', on => { log(on ? 'It is raining. The lids stay closed, only a gas alarm may open them.' : 'Rain has stopped. The fans can be used again.', on ? 'Es regnet. Die Luken bleiben zu, nur ein Gasalarm darf sie öffnen.' : 'Der Regen hat aufgehört. Die Lüfter sind wieder frei.'); rainStop(); }],
   ['frost', 'Frost', 'Frost', on => log(on ? 'The water is getting cold.' : 'The water warms up.', on ? 'Das Wasser wird kalt.' : 'Das Wasser wird wärmer.')],
   ['storm', 'Storm coming', 'Sturm zieht auf', on => on && log('Air pressure fell 4.6 hPa in 3 h: storm warning on the INFO card.', 'Luftdruck fiel 4,6 hPa in 3 h: Sturmwarnung auf der INFO-Karte.')],
   ['night', 'Night', 'Nacht', on => { S.clock = (on ? 23 * 60 + 10 : 14 * 60 + 20) * 60; log(on ? 'It is 23:10: no solar power, night rules apply.' : 'It is 14:20: day rules apply.', on ? 'Es ist 23:10: kein Solarstrom, Nachtregeln gelten.' : 'Es ist 14:20: Tagregeln gelten.'); }],
