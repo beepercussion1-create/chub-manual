@@ -29,7 +29,8 @@ const fresh = () => ({
   log: [], hist: [], c: cfgFresh(), saved: false, down: {}, off: [0, 0], calOpen: false, radDirty: false, play: false, track: 1, ring: 0, snz: 0, testB: 0,
   fLvl: false, fWater: false, fWaterT: 0, fHot: false, boxT: 28.4, boxFan: 0, boxCut: false, drive: false, driveT: 0, climBlock: false, batLow: false,
   dSel: 'hub', dPg: 0, dSvc: false, dOpen: false, dTest: 0, dArm: null, pulse: null, err: { hub: 0, water: 0 },
-  wall: wallFresh(), wEntry: false, pinBad: 0, pinLock: 0, fDisp: false
+  wall: wallFresh(), wEntry: false, pinBad: 0, pinLock: 0, fDisp: false,
+  ve: { f: 0, ft: 0, v: 0, cool: 45, oil: 40, soot: 3.1, km: 212, idle: 0, dev: null, ct: 0, p: null, rx: -99 }
 });
 let S;
 
@@ -181,6 +182,7 @@ function tick() {
   }
   if (S.testK) S.testK--; if (S.testS) S.testS--;
   tickSetup();
+  tickVeh();
   tickWall();
   render();
 }
@@ -200,7 +202,7 @@ const P = {
   bat: '<rect x="3" y="7" width="18" height="12" rx="2"/><path d="M7 4v3M17 4v3M7 13h4M14 13h4M16 11v4"/>', sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
   lvl: '<path d="M3 20h18M4 20 17 6M10 20a8 8 0 0 0-2.500-5"/>', drop: '<path d="M12 3c3 4.500 6 7.500 6 11a6 6 0 0 1-12 0c0-3.500 3-6.500 6-11z"/>', plug: '<path d="M8 2v6M16 2v6M5 8h14v3a7 7 0 0 1-14 0zM12 18v4"/>',
   frg: '<rect x="6" y="2" width="12" height="19" rx="2"/><path d="M6 9h12M9 5v2M9 12v3"/>', tap: '<path d="M4 21V9h8M4 14h5M12 6v6h5v4M9 6h6M12 3v3M17 20h.01"/>', bell: '<path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4zM10 21h4M3 3l18 18"/>',
-  scope: '<path d="M6 3v6a4 4 0 0 0 8 0V3M10 13v3a5 5 0 0 0 10 0v-3"/><circle cx="20" cy="10.500" r="2.200"/>', moon: '<path d="M20 14A8.500 8.500 0 1 1 10 4a7 7 0 0 0 10 10z"/>', shield: '<path d="M12 2l8 3v6c0 5-3.500 9-8 11-4.500-2-8-6-8-11V5z"/>', lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>', van: '<path d="M2 16V6h13l6 5v5zM15 6v5h6"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/>', back: '<path d="M20 12H4M10 6l-6 6 6 6"/>'
+  scope: '<path d="M6 3v6a4 4 0 0 0 8 0V3M10 13v3a5 5 0 0 0 10 0v-3"/><circle cx="20" cy="10.500" r="2.200"/>', moon: '<path d="M20 14A8.500 8.500 0 1 1 10 4a7 7 0 0 0 10 10z"/>', shield: '<path d="M12 2l8 3v6c0 5-3.500 9-8 11-4.500-2-8-6-8-11V5z"/>', lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>', van: '<path d="M2 16V6h13l6 5v5zM15 6v5h6"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/>', back: '<path d="M20 12H4M10 6l-6 6 6 6"/>', eng: '<path d="M5 10h3l2-2h6v3h2v-1h3v8h-3v-2h-1l-2 3H9l-2-3H5zM12.500 8V5M10 5h5M2 10v6M2 13h3"/>'
 };
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 const B = (label, act, cls = '', x = '') => `<button type="button" class="b ${cls}" data-a="${act}" ${x}>${label}</button>`;
@@ -235,7 +237,7 @@ const V = {
       <div class="card kg"><h3>INFO<span class="c">${ic('van')}</span></h3><div class="info">
         <div class="big o">${S.room.toFixed(1)}°C<small>${T('INSIDE', 'INNEN')}</small></div><button type="button" class="bell ${S.c.kOn ? 'o' : ''}" data-a="go:wake" aria-label="${T('Wake-up alarm', 'Wecker')}">${ic('bell')}</button>
         <div class="big c" style="text-align:right">${Math.round(S.hum)}%<small>${T('HUMIDITY', 'FEUCHTE')}</small></div>
-        <button type="button" class="clk" data-a="clk">${hhmm()}<span>${date}</span></button><button type="button" class="air" data-a="go:health">${air}</button></div></div>
+        <button type="button" class="clk" data-a="clk">${hhmm()}<span>${date}</span></button><button type="button" class="air" data-a="go:health">${air}</button><button type="button" class="eng ${vCls(vZone())}" data-a="go:veh" aria-label="${T('Engine', 'Motor')}">${ic('eng')}</button></div></div>
       <div class="card"><h3>${T('CONTROLS', 'BEDIENUNG')}<span class="o">${ic('list')}</span></h3><div class="tiles">
         ${tile({ n: T('LIGHTS', 'LICHT'), sub: T('icon = details ›', 'Symbol = Details ›'), v: nL ? nL + ' ON' : 'OFF', on: nL, c: 'yel', icon: 'bulb', a: 'lights', ia: 'go:lights', il: T('Light details', 'Licht Details') })}
         ${tile({ n: T('HEATER', 'HEIZUNG'), sub: T('swipe 1–10 · hold = details ›', 'wischen 1–10 · halten = Details ›'), v: hv, on: h.st, c: 'org', icon: 'fire', p: h.st >= 1 && h.st <= 3 ? h.lvl * 10 : 0, a: 'hint', h: 'go:heat', s: 'heat', ia: 'heat', il: T('Heater on or off', 'Heizung ein/aus') })}
@@ -353,6 +355,7 @@ const HELP = {
   sec: ['Press SECURITY ON, then "Nobody home". Switch it off again: someone comes in and the countdown starts.', 'SICHERHEIT EIN drücken, dann „Niemand da“. Wieder ausschalten: Jemand kommt herein und der Countdown läuft.'],
   set: ['Tap a section to change its settings. The dots on the right show which modules are answering.', 'Bereich antippen, um seine Einstellungen zu ändern. Die Punkte rechts zeigen, welche Module antworten.'],
   diag: ['Tap a module to see its checks. Then press one of the faults next to the display and watch what turns yellow or red.', 'Modul antippen, um seine Prüfungen zu sehen. Dann neben dem Display einen Fehler drücken und sehen, was gelb oder rot wird.'],
+  veh: ['Engine diagnostics from a separate box on the engine data bus. It only reads: it never clears faults and never controls the engine. Grey means no fresh data, never OK. It needs a profile for the engine and does not replace the warning lights or a workshop.', 'Motordiagnose von einer eigenen Box am Motor-Datenbus. Sie liest nur: Sie löscht keine Fehler und steuert nichts am Motor. Grau heißt keine frischen Daten, nie OK. Sie braucht ein Profil für den Motor und ersetzt weder Warnleuchten noch Werkstatt.'],
   _: ['The values are simulated and react to what you switch on. Try the situations next to the display.', 'Die Werte sind simuliert und reagieren auf deine Eingaben. Probiere die Situationen neben dem Display.']
 };
 function modal() {
@@ -514,7 +517,7 @@ Object.assign(V, {
   set() {
     const n = (i, t, c, a) => `<button type="button" class="nav" style="--c:var(--${c})" data-a="go:${a}">${ic(i)}<span>${t}</span></button>`;
     return page('gear', 'SETTINGS', 'EINSTELLUNGEN', 'cyn', pn(`${h4(T('SECTION SETTINGS', 'BEREICHE'))}<div class="navs">${n('bulb', T('LIGHTS', 'LICHT'), 'yel', 'sLights')}${n('bat', T('BATTERY', 'BATTERIE'), 'grn', 'sBat')}${n('fan', T('FANS', 'LÜFTER'), 'cyn', 'sFans')}${n('fire', T('HEATER', 'HEIZUNG'), 'org', 'sHeat')}${n('sun', 'SOLAR', 'yel', 'sSolar')}${n('lvl', T('LEVEL', 'NIVEAU'), 'cyn', 'sLevel')}</div>${sep}
-      ${h4('SYSTEM')}<div class="navs">${n('spk', 'AUDIO', 'cyn', 'aud')}${n('gear', 'DISPLAY', 'sec', 'sDisp')}${n('list', T('MODULES', 'MODULE'), 'sec', 'mods')}${n('scope', T('DIAGNOSTICS', 'DIAGNOSE'), 'grn', 'diag')}${n('van', 'RADAR', 'cyn', 'radar')}${n('plug', T('AWAY LOADS', 'ABWESEND'), 'org', 'sAway')}</div>${sep}
+      ${h4('SYSTEM')}<div class="navs">${n('spk', 'AUDIO', 'cyn', 'aud')}${n('gear', 'DISPLAY', 'sec', 'sDisp')}${n('list', T('MODULES', 'MODULE'), 'sec', 'mods')}${n('scope', T('DIAGNOSTICS', 'DIAGNOSE'), 'grn', 'diag')}${n('van', 'RADAR', 'cyn', 'radar')}${n('plug', T('AWAY LOADS', 'ABWESEND'), 'org', 'sAway')}${n('eng', T('ENGINE', 'MOTOR'), 'cyn', 'veh')}</div>${sep}
       <div class="g">✓ ${T('Settings are saved with BACK', 'Mit ZURÜCK wird gespeichert')}</div>`)
       + pn(`${h4(T('CONNECTIONS', 'VERBINDUNGEN'))}<div class="conn">${CONN.map(c => { const x = silent(c[0]); return `<div><i class="${x ? 'r' : 'g'}">●</i><span>${T(c[1], c[2])}</span><b class="${x ? 'r' : 'g'}">${x ? '---' : (S.t + c[1].length) % 3 + 's'}</b></div>`; }).join('')}</div>${sep}
       ${h4('SYSTEM INFO')}${kv('Disp up', upt())}${kv('RX pkts', 18452 + S.t * 9, 'g')}${kv('TX', '99%', 'g')}${sep}${h4('FIRMWARE')}${kv(T('Version', 'Version'), 'CamperHub v4.2', 'g')}${kv(T('Restarts', 'Neustarts'), 'brownout 0 &nbsp; panic 0 &nbsp; wdt 0', 'y')}${kv('RTC', T('OK (battery backed)', 'OK (mit Batterie)'), 'g')}`), 'fill sets');
@@ -683,6 +686,59 @@ function tickSetup() {
 }
 const rawTilt = () => S.slope ? [-2.1, 1.4] : [.1, -.1], tilt = () => rawTilt().map((v, i) => v - S.off[i]);
 
+/* ── engine diagnostics: the box judges, the display only shows. No fresh data = grey, never green ── */
+const VS = [['Engine', 'Motor'], ['Cooling', 'Kühlung'], ['Charging', 'Ladung'], ['Turbo', 'Turbo'], ['Particle filter', 'Partikelfilter'], ['Fault codes', 'Fehlercodes']];
+const VT = { P0217: ['Engine Coolant Over Temperature Condition', 'Motor überhitzt'], P0236: ['Turbocharger Boost Sensor A Circuit Range/Performance', 'Ladedrucksensor: Bereich/Funktion'], P2463: ['Particle filter: soot accumulation', 'Partikelfilter: zu viel Ruß'], P0269: ['Cylinder 3 Contribution/Balance', 'Zylinder 3: Laufruhe'], P0303: ['Cylinder 3 Misfire Detected', 'Zylinder 3: Aussetzer'] };
+const VF = [[0, 'Normal', 'Normal'], [1, 'Overheating', 'Überhitzung'], [2, 'Sensor fault', 'Sensorfehler'], [3, 'Filter full', 'Filter voll'], [6, 'Weak cylinder', 'Zylinder schwach'], [4, 'No engine data', 'Keine Daten'], [5, 'Box off', 'Box aus']];
+const vLink = () => !!S.ve.p && S.t - S.ve.rx < 10, vZone = () => vLink() ? S.ve.p.zone : -1;       // -1 = no verdict
+const vCls = z => z < 0 ? 'd' : z === 3 ? 'r' : z === 2 ? 'y' : 'g', vNum = (v, n = 0, u = '') => v == null ? '--' : v.toFixed(n) + u;
+function tickVeh() {
+  const e = S.ve, wob = (per, a) => Math.sin(S.t / per * 6.283) * a; e.ft++;
+  const goal = e.f === 6 || !S.drive ? 0 : Math.floor(S.t / 30) % 2 ? 108 : 48;
+  e.v += (goal - e.v) * (goal ? .1 : .3); if (!goal && e.v < 2) e.v = 0;
+  const run = e.v > 5; e.cool = Math.min(88, e.cool + .9); if (e.f === 6) e.cool = 88;
+  const cool = e.f === 1 ? Math.min(116, 88 + e.ft * 1.2) : e.cool + (e.cool >= 88 ? wob(41, 1.5) : 0);
+  e.oil += (Math.min(95, cool + 6) - e.oil) * .04; e.km += e.v / 180; e.soot += run ? .012 : .004; if (e.soot > 6.5) { e.soot = .4; e.km = 0; }
+  const soot = e.f === 3 ? Math.min(13.2, 7 + e.ft * .25) : e.soot;
+  e.idle = e.f !== 4 && !e.v && cool >= 60 ? e.idle + 1 : 0;                                        // cylinders: 8 s of warm idle
+  if (e.idle >= 8) { e.idle = 0; e.ct = S.t; const w = e.f === 6 ? (e.ft < 25 ? -4.2 : -6.9) : 0, d = w ? [-w / 3 + .4, -w / 3 - .3, w] : [.9 + wob(11, .2), -.2 + wob(17, .2), -.7]; e.dev = [...d, -(d[0] + d[1] + d[2])]; }
+  if (e.f === 5) return;                                                                            // box off: the last packet gets old
+  e.rx = S.t;
+  if (e.f === 4) { e.p = { zone: -1, sys: [-1, -1, -1, -1, -1, -1], codes: null }; return; }
+  const cz = e.dev ? Math.max(...e.dev.map(vCyl)) : 0, sys = [cz, 0, 0, 0, 0, 0], codes = [];
+  const add = (c, st, z) => { codes.push([c, st, z]); sys[5] = Math.max(sys[5], z); };
+  if (e.f === 1) { sys[1] = cool >= 110 ? 3 : cool >= 103 ? 2 : 0; if (cool >= 110) add('P0217', 2, 3); }
+  if (e.f === 2) { sys[3] = 2; add('P0236', 1, 2); }
+  if (e.f === 3) { sys[4] = soot >= 12 ? 3 : soot >= 8 ? 2 : 0; if (soot >= 8) add('P2463', soot >= 12 ? 2 : 0, sys[4]); }
+  if (e.f === 6 && cz >= 2) { add('P0269', cz === 3 ? 2 : 0, cz); if (cz === 3) add('P0303', 0, 2); }
+  e.p = { zone: Math.max(...sys), sys, codes, rpm: run ? 1350 + e.v * 9 + wob(7, 90) : 780 + wob(5, 8), v: e.v, load: run ? 34 + wob(9, 14) : 13, bat: 14.2 + wob(17, .14), cool, oil: e.oil, air: run ? 38 + wob(13, 5) : 26, fuel: 24, boost: run ? 1.45 + e.v * .0045 + wob(6, .12) : 1.01, rail: run ? 780 + wob(6, 160) : 280, lam: run ? 1.42 + wob(8, .15) : 3.1, dp: .01 + soot * (run ? .014 : .003), soot, km: e.km };
+}
+const vCyl = d => Math.abs(d) >= 6 ? 3 : Math.abs(d) >= 3 ? 2 : 0;
+Object.assign(A, { vf(f) { const e = S.ve; if (e.f === 6 && +f !== 6) e.dev = null; e.f = +f; e.ft = 0; e.idle = 0; tickVeh(); } });
+Object.assign(V, {
+  veh() {
+    const L = vLink(), p = L ? S.ve.p : { sys: [-1, -1, -1, -1, -1, -1], codes: null }, z = vZone(), bad = VS.filter((n, i) => p.sys[i] >= 2).map(n => T(...n)).join(', ');
+    const say = z < 0 ? T('NO DATA', 'KEINE DATEN') : z === 3 ? T('GO TO SERVICE', 'IN DIE WERKSTATT') : z === 2 ? T('CHECK', 'PRÜFEN') : T('OK TO DRIVE', 'FAHRBEREIT');
+    const sub = !L ? T('The black box is silent', 'Die Blackbox sendet nicht') : z < 0 ? T('The box has no complete engine data (ignition off?)', 'Die Box hat keine vollständigen Motordaten (Zündung aus?)') : z < 2 ? T('All monitored systems within limits', 'Alle überwachten Systeme im grünen Bereich') : T('Look at: ', 'Betroffen: ') + bad;
+    const val = [vNum(p.rpm, 0, T(' rpm', ' U/min')), vNum(p.cool, 0, ' °C'), vNum(p.bat, 1, ' V'), vNum(p.boost, 2, ' bar'), vNum(p.soot, 2, ' g/l'), p.codes ? p.codes.length : '--'];
+    const live = [[T('RPM', 'Drehzahl'), vNum(p.rpm)], [T('Speed km/h', 'Tempo km/h'), vNum(p.v)], [T('Load %', 'Last %'), vNum(p.load)], [T('Battery V', 'Batterie V'), vNum(p.bat, 1)], [T('Coolant °C', 'Kühlmittel °C'), vNum(p.cool)], [T('Oil °C', 'Öl °C'), vNum(p.oil)], [T('Charge air °C', 'Ladeluft °C'), vNum(p.air)], [T('Fuel °C', 'Kraftstoff °C'), vNum(p.fuel)], [T('Boost bar', 'Ladedruck bar'), vNum(p.boost, 2)], ['Rail bar', vNum(p.rail)], ['Lambda', vNum(p.lam, 2)], [T('Filter pressure', 'Filterdruck'), vNum(p.dp, 2)]];
+    return page('eng', 'ENGINE', 'MOTOR', 'cyn', `<div class="pn w vb ${vCls(z)}"><div class="vl3" aria-hidden="true">${['g', 'y', 'r'].map((c, i) => `<i class="${z >= 0 && (i ? z === i + 1 : z < 2) ? c : ''}"></i>`).join('')}</div><div class="vs" role="status"><b>${say}</b><span>${sub}</span></div>${B(T('Codes + cylinders', 'Codes + Zylinder'), 'go:vdtc', 'lc')}</div>`
+      + `<div class="pn">${h4(T('SYSTEMS', 'SYSTEME'))}${VS.map((n, i) => { const q = p.sys[i], c = vCls(q); return `<div class="vr"><i class="${c}">●</i><span>${T(...n)}</span><b>${val[i]}</b><em class="${c}">${q < 0 ? '--' : q === 3 ? T('FAULT', 'FEHLER') : q === 2 ? T('CHECK', 'PRÜFEN') : 'OK'}</em></div>`; }).join('')}</div>`
+      + `<div class="pn">${h4(T('LIVE VALUES', 'LIVE-WERTE'))}<div class="vt">${live.map(x => `<div><span>${x[0]}</span><b>${x[1]}</b></div>`).join('')}</div></div>`
+      + `<div class="pn">${h4(T('PARTICLE FILTER: SOOT', 'PARTIKELFILTER: RUSS'))}<div class="kv"><b>${vNum(p.soot, 2, ' g/l')}</b><span>${p.km == null ? '' : Math.round(p.km) + T(' km since the last cleaning', ' km seit der letzten Regeneration')}</span></div><div class="prog"><i style="width:${p.soot == null ? 0 : Math.min(100, p.soot / 12 * 100)}%;background:var(--${p.sys[4] === 3 ? 'red' : p.sys[4] === 2 ? 'yel' : 'grn'})"></i></div></div>`
+      + `<div class="pn">${h4(T('DEMO: SIMULATED ENGINE', 'DEMO: SIMULIERTER MOTOR'))}<div class="vf">${VF.map(f => B(T(f[1], f[2]), 'vf:' + f[0], S.ve.f === f[0] ? 'lc' : '', `aria-pressed="${S.ve.f === f[0]}"`)).join('')}</div></div>`, 'veh');
+  },
+  vdtc() {
+    const L = vLink(), p = L ? S.ve.p : null, e = S.ve, cy = L && e.dev, age = S.t - e.ct, codes = p && p.codes;
+    const st = [T('pending', 'vorläufig'), T('stored', 'gespeichert'), T('active now', 'jetzt aktiv')];
+    return page('eng', 'CODES + CYLINDERS', 'CODES + ZYLINDER', 'cyn', `<div class="pn">${h4(T('CYLINDER BALANCE', 'ZYLINDER: LAUFRUHE'))}${[0, 1, 2, 3].map(i => { const d = cy ? e.dev[i] : 0, c = cy ? vCls(vCyl(d)) : 'd', w = Math.min(50, Math.abs(d) * 5); return `<div class="cyl ${c}"><span>${T('Cylinder', 'Zylinder')} ${i + 1}</span><b>${cy ? (d < 0 ? '−' : '+') + Math.abs(d).toFixed(1) : '--'}</b><div><i style="left:${d < 0 ? 50 - w : 50}%;width:${w}%"></i></div></div>`; }).join('')}
+      <div role="status">${!L ? T('No data from the box', 'Keine Daten von der Box') : !cy ? T('Not measured yet: let the warm engine idle for 10 s', 'Noch nicht gemessen: warmen Motor 10 s im Leerlauf lassen') : age < 120 ? T(`Measured ${age} s ago`, `Vor ${age} s gemessen`) : T(`Measured ${Math.floor(age / 60)} min ago`, `Vor ${Math.floor(age / 60)} min gemessen`)}</div><div class="s">${T('Check from 3.0, fault from 6.0', 'Prüfen ab 3,0, Fehler ab 6,0')}</div>
+      ${note(T('How much each cylinder runs faster or slower than the average, in rpm. Measured only with a warm engine at idle. It points to an injector or to compression, but does not say which.', 'Wie viel jeder Zylinder schneller oder langsamer läuft als der Durchschnitt, in U/min. Nur bei warmem Motor im Leerlauf gemessen. Es deutet auf Injektor oder Kompression hin, sagt aber nicht, was es ist.'))}</div>`
+      + `<div class="pn">${h4(T('FAULT CODES', 'FEHLERCODES') + (codes ? ': ' + codes.length : ''))}${!L ? T('No data from the box', 'Keine Daten von der Box') : !codes ? T('Codes not read (ignition off?)', 'Codes nicht gelesen (Zündung aus?)') : !codes.length ? T('No active fault codes', 'Keine aktiven Fehlercodes') : codes.map(c => `<div class="dtc"><i class="${vCls(c[2])}">●</i><b>${c[0]}</b><span>${T(...VT[c[0]])}</span><em>${st[c[1]]}</em></div>`).join('')}</div>`, 'fill vdtc');
+  }
+});
+HELP.vdtc = HELP.veh;
+
 /* ── two wall panels (control_panel_s3, 480 x 320): same state, own page and own keypad ── */
 const WCH = ['CH1', 'CH2', 'CH3', 'DOOR', 'CH5', 'CH6'], WT = ['LIGHTS', 'FANS', 'AUDIO', 'SECURITY'], WE = ['BASS', 'L-MID', 'MID', 'H-MID', 'TREB'];
 const wallFresh = () => [0, 1].map(i => ({ tab: i, ed: -1, pre: false, buf: '', msg: '', mt: 0 }));
@@ -766,7 +822,7 @@ function renderWall() {
   wScr.forEach((el, i) => { const p = S.wall[i], k = p.ed >= 0 ? 'ed' : p.tab; if (el._k !== k) { el.textContent = ''; el._h = null; el._k = k; } put(el, wallHtml(p)); });
 }
 
-S = fresh(); V.aud();
+S = fresh(); V.aud(); tickVeh();
 try { const q = new URLSearchParams(location.search).get('scr'); if (q && Object.hasOwn(V, q)) S.scr = q; } catch (e) {}
 
 /* ── render: patch only what changed, so focus and transitions survive ── */
@@ -832,7 +888,7 @@ setInterval(() => {
 }, 50);
 
 document.querySelector('.lang').addEventListener('click', e => { const l = e.target.dataset.lang; if (!l) return; setLang(l); render(); });
-$('reset').onclick = () => { S = fresh(); shown = ''; wScr.forEach(el => { el._k = null; }); render(); };
+$('reset').onclick = () => { S = fresh(); tickVeh(); shown = ''; wScr.forEach(el => { el._k = null; }); render(); };
 new ResizeObserver(fit).observe(bezel.parentElement);
 fit(); render();
 let timer = setInterval(tick, 1000);
